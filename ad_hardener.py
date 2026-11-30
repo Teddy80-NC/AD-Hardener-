@@ -336,8 +336,8 @@ def export_reports(cfg, findings):
 def configure_target():
     print(f"\n{CYAN}[*] Configure Active Directory Target{RESET}")
     ip = input(f"{WHITE}  Enter DC IP: {RESET}").strip() or "192.168.56.10"
-    domain = input(f"{WHITE}  Enter Domain [lamrut.com]: {RESET}").strip() or "lamrut.com"
-    user = input(f"{WHITE}  Enter Username [jadmin]: {RESET}").strip() or "jadmin"
+    domain = input(f"{WHITE}  Enter Domain [tryme.com]: {RESET}").strip() or "tryme.com"
+    user = input(f"{WHITE}  Enter Username [username]: {RESET}").strip() or "username"
     password = getpass.getpass(f"{WHITE}  Enter Password: {RESET}")
     ldaps = input(f"{WHITE}  Use LDAPS Port 636? (y/N): {RESET}").strip().lower() == "y"
     return {"ip": ip, "domain": domain, "user": user, "password": password, "ldaps": ldaps}
