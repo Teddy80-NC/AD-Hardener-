@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+import os, sys, ssl, json, socket, getpass
+from datetime import datetime, timezone, timedelta
+from ldap3 import Server, Connection, ALL, Tls
+
+RED, GREEN, YELLOW, CYAN, WHITE, BOLD, RESET = (
+    "\033[91m", "\033[92m", "\033[93m", "\033[96m", "\033[97m", "\033[1m", "\033[0m"
+)
+
+def clear_screen():
+    os.system("cls" if os.name == "nt" else "clear")
+
+def print_banner():
+    clear_screen()
+    print(f"""{CYAN}{BOLD}
+ █████╗ ██████╗     ██╗  ██╗ █████╗ ██████╗ ██████╗ ███████╗███╗   ██╗███████╗██████╗ 
+██╔══██╗██╔══██╗    ██║  ██║██╔══██╗██╔══██╗██╔══██╗██╔════╝████╗  ██║██╔════╝██╔══██╗
+███████║██║  ██║    ███████║███████║██████╔╝██║  ██║█████╗  ██╔██╗ ██║█████╗  ██████╔╝
+██╔══██║██║  ██║    ██╔══██║██╔══██║██╔══██╗██║  ██║██╔══╝  ██║╚██╗██║██╔══╝  ██╔══██╗
+██║  ██║██████╔╝    ██║  ██║██║  ██║██║  ██║██████╔╝███████╗██║ ╚████║███████╗██║  ██║
+╚═╝  ╚═╝╚═════╝     ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═════╝ ╚══════╝╚═╝  ╚═══╝╚══════╝╚═╝  ╚═╝
+{WHITE}          Active Directory Defensive Auditing & Hardening Suite
+{YELLOW}                        [ Code by Taidor Lam ]{RESET}""")
+
+def get_base_dn(domain):
+    return ",".join([f"DC={p}" for p in domain.split(".")])
+
+def connect_ad(cfg):
+    port = 636 if cfg["ldaps"] else 389
+    tls = Tls(validate=ssl.CERT_NONE) if cfg["ldaps"] else None
+    srv = Server(cfg["ip"], port=port, use_ssl=cfg["ldaps"], tls=tls, get_info=ALL)
+    try:
+        return Connection(srv, user=f"{cfg['user']}@{cfg['domain']}", password=cfg["password"], auto_bind=True)
+    except Exception as e:
+        print(f"\n{RED}[!] Connection failed to {cfg['ip']}:{port} -> {e}{RESET}")
+        return None
+
+def report_issue(findings, cat, sev, title, details, steps):
+    color = RED if sev in ["CRITICAL", "HIGH"] else YELLOW
+    print(f"{color}[{sev} RISK] {title}{RESET}")
+    print(f"   {WHITE}Details:{RESET} {details}")
+    print(f"   {CYAN}How to Fix:{RESET}")
+    for step in steps:
+        print(f"     -> {step}")
+    findings.append({
+        "category": cat,
+        "severity": sev,
+        "title": title,
+        "details": details,
+        "remediation": " | ".join(steps)
+    })
+
+def audit_core_policies(conn, base_dn, cfg, findings):
+    print(f"\n{CYAN}--- [1] Core Domain Policy & User Security Flags ---{RESET}")
+    if not cfg["ldaps"]:
+        report_issue(
+            findings, "Transport", "MEDIUM",
+            "Unencrypted LDAP (Port 389) in Use",
+            "Directory traffic is not encrypted with TLS.",
+            [
+                "Install Active Directory Certificate Services (AD CS) on the DC to enable LDAPS (Port 636).",
+                "In GPO (Default Domain Controllers Policy), set 'Domain controller: LDAP server signing requirements' to 'Require signing'."
+            ]
+        )
+    else:
+        print(f"{GREEN}[OK] Connected securely via LDAPS (Port 636).{RESET}")
+
+    conn.search(base_dn, "(objectClass=domainDNS)", attributes=["minPwdLength", "lockoutThreshold"])
+    if conn.entries:
+        e = conn.entries[0]
+        mp = int(e.minPwdLength.value) if e.minPwdLength else 0
+        lo = int(e.lockoutThreshold.value) if e.lockoutThreshold else 0
+        if mp < 12:
+            report_issue(
+                findings, "Password Policy", "HIGH",
+                f"Weak Minimum Password Length ({mp} characters)",
+                f"Current domain policy allows short passwords ({mp} chars), making them easy to crack.",
+                [
+                    "GUI: Open gpmc.msc -> Edit 'Default Domain Policy' -> Computer Configuration -> Policies -> Windows Settings -> Security Settings -> Account Policies -> Password Policy -> Set 'Minimum password length' to 14.",
+                    "PowerShell: Set-ADDefaultDomainPasswordPolicy -Identity " + cfg["domain"] + " -MinPasswordLength 14 -ComplexityEnabled $true"
+                ]
+            )
+        else:
+            print(f"{GREEN}[OK] Minimum password length is {mp} characters.{RESET}")
+
+        if lo == 0 or lo > 10:
+            report_issue(
+                findings, "Password Policy", "HIGH",
+                f"Weak Account Lockout Threshold ({lo})",
+                "Account lockout is disabled or allows too many brute-force attempts.",
+                [
+                    "GUI: gpmc.msc -> Default Domain Policy -> Account Policies -> Account Lockout Policy -> Set 'Account lockout threshold' to 5.",
+                    "PowerShell: Set-ADDefaultDomainPasswordPolicy -Identity " + cfg["domain"] + " -LockoutThreshold 5 -LockoutDuration 00:30:00"
+                ]
+            )
+        else:
+            print(f"{GREEN}[OK] Account lockout threshold is {lo} attempts.{RESET}")
+
+    conn.search(base_dn, "(&(objectCategory=person)(objectClass=user)(userAccountControl:1.2.840.113556.1.4.803:=65536))", attributes=["sAMAccountName"])
+    if conn.entries:
+        u = [str(x.sAMAccountName) for x in conn.entries]
+        report_issue(
+            findings, "User Security", "MEDIUM",
+            f"Password Never Expires Enabled ({len(u)} accounts)",
+            f"Affected accounts: {', '.join(u)}",
+            [
+                "GUI: Open dsa.msc -> User Properties -> Account tab -> Uncheck 'Password never expires' (keep built-in Guest disabled).",
+                "PowerShell: Set-ADUser -Identity <username> -PasswordNeverExpires $false"
+            ]
+        )
+
+    conn.search(base_dn, "(&(objectCategory=person)(objectClass=user)(userAccountControl:1.2.840.113556.1.4.803:=4194304))", attributes=["sAMAccountName"])
+    if conn.entries:
+        u = [str(x.sAMAccountName) for x in conn.entries]
+        report_issue(
+            findings, "User Security", "CRITICAL",
+            "Kerberos Pre-Authentication Disabled (AS-REP Roastable)",
+            f"Affected accounts: {', '.join(u)}",
+            [
+                "GUI: dsa.msc -> User Properties -> Account tab -> Uncheck 'Do not require Kerberos preauthentication'.",
+                "PowerShell: Set-ADAccountControl -Identity <username> -DoesNotRequirePreAuth $false"
+            ]
+        )
+    else:
+        print(f"{GREEN}[OK] All accounts require Kerberos pre-authentication.{RESET}")
+
+def audit_privileged_groups(conn, base_dn, findings):
+    print(f"\n{CYAN}--- [2] Privileged Group Membership Audit (Tier-0) ---{RESET}")
+    for grp in ["Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators"]:
+        conn.search(base_dn, f"(&(objectClass=group)(cn={grp}))", attributes=["distinguishedName"])
+        if not conn.entries:
+            continue
+        dn = conn.entries[0].distinguishedName.value
+        conn.search(base_dn, f"(&(objectCategory=person)(objectClass=user)(memberOf:1.2.840.113556.1.4.1941:={dn}))", attributes=["sAMAccountName"])
+        m = [str(x.sAMAccountName) for x in conn.entries]
+        if grp in ["Schema Admins", "Enterprise Admins"] and len(m) > 0:
+            report_issue(
+                findings, "Privileged Access", "HIGH",
+                f"Permanent Members in '{grp}' ({len(m)})",
+                f"Active members: {', '.join(m)}",
+                [
+                    f"GUI: Open dsa.msc -> Builtin/Users -> '{grp}' -> Members tab -> Remove {', '.join(m)} until needed.",
+                    f"PowerShell: Remove-ADGroupMember -Identity '{grp}' -Members {','.join(m)} -Confirm:$false"
+                ]
+            )
+        elif grp == "Domain Admins" and len(m) > 2:
+         report_issue(
+             findings, "Privileged Access", "MEDIUM",
+             f"Excessive Domain Admins ({len(m)} members)",
+             f"Active members: {', '.join(m)} (Recommended: max 2)",
+             [
+                 "Remove daily-driver user accounts from Domain Admins and use dedicated Tier-0 admin accounts.",
+                 "PowerShell: Remove-ADGroupMember -Identity 'Domain Admins' -Members <username>"
+             ]
+         )
+
+        else:
+            print(f"{GREEN}[OK] '{grp}' has {len(m)} member(s): {', '.join(m)}{RESET}")
+
+def parse_ad_ts(val):
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    try:
+        ft = int(val)
+        return None if ft == 0 else datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=ft // 10)
+    except Exception:
+        return None
+
+def audit_stale_accounts(conn, base_dn, findings, days=90):
+    print(f"\n{CYAN}--- [3] Stale & Inactive Accounts (>{days} Days) ---{RESET}")
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    conn.search(base_dn, "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))", attributes=["sAMAccountName", "lastLogonTimestamp"])
+    stale, never = [], []
+    for e in conn.entries:
+        name = str(e.sAMAccountName)
+        if name.lower() in ["krbtgt", "guest"]:
+            continue
+        ts = parse_ad_ts(e.lastLogonTimestamp.value)
+        if ts is None:
+            never.append(name)
+        elif ts < cutoff:
+            stale.append(f"{name} ({(datetime.now(timezone.utc) - ts).days}d)")
+
+    if stale:
+        report_issue(
+            findings, "Account Hygiene", "MEDIUM",
+            f"Stale User Accounts (>{days} Days Inactive)",
+            f"Inactive users: {', '.join(stale)}",
+            [
+                "GUI: Open dsa.msc -> Right-click the inactive user -> Disable Account.",
+                "PowerShell: Disable-ADAccount -Identity <username>"
+            ]
+        )
+    else:
+        print(f"{GREEN}[OK] No stale user accounts (>{days} days).{RESET}")
+
+    if never:
+        report_issue(
+            findings, "Account Hygiene", "LOW",
+            f"Enabled Accounts That Never Logged In ({len(never)})",
+            f"Accounts: {', '.join(never)}",
+            [
+                "Verify if these accounts are still needed; disable unused accounts until onboarding.",
+                "PowerShell: Disable-ADAccount -Identity <username>"
+           ]
+        )
+
+def check_smb_hardening(ip, findings):
+    print(f"\n{CYAN}--- SMB Signing & SMBv1 Check ({ip}:445) ---{RESET}")
+    v1 = b"\x00\x00\x00\x54\xff\x53\x4d\x42\x72\x00\x00\x00\x00\x18\x53\xc8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xfe\x00\x00\x00\x00\x00\x31\x00\x02\x4c\x41\x4e\x4d\x41\x4e\x31\x2e\x30\x00\x02\x4c\x4d\x31\x2e\x32\x58\x30\x30\x32\x00\x02\x4e\x54\x20\x4c\x41\x4e\x4d\x41\x4e\x20\x31\x2e\x30\x00\x02\x4e\x54\x20\x4c\x4d\x20\x30\x2e\x31\x32\x00"
+    v2 = b"\x00\x00\x00\x66\xfe\x53\x4d\x42\x40\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x24\x00\x02\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x02\x10\x02"
+    # Check 1: Legacy SMBv1
+    try:
+        s = socket.create_connection((ip, 445), timeout=5)
+        s.sendall(v1)
+        r1 = s.recv(1024)
+        s.close()
+        if len(r1) >= 40 and r1[4:8] == b"\xff\x53\x4d\x42":
+            report_issue(
+                findings, "Network & SMB", "HIGH",
+                "Legacy SMBv1 Protocol Enabled",
+                f"Target {ip} accepted an SMBv1 negotiation packet.",
+                [
+                    "PowerShell (Admin on DC): Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart",
+                    "PowerShell: Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force"
+                ]
+            )
+        else:
+            print(f"{GREEN}[OK] Legacy SMBv1 is DISABLED.{RESET}")
+    except ConnectionResetError:
+        print(f"{GREEN}[OK] Legacy SMBv1 is DISABLED (rejected by server).{RESET}")
+    except Exception as e:
+        print(f"{YELLOW}[!] SMBv1 probe error: {e}{RESET}")
+
+    # Check 2: SMBv2/v3 Signing
+    try:
+        s2 = socket.create_connection((ip, 445), timeout=5)
+        s2.sendall(v2)
+        r2 = s2.recv(1024)
+        s2.close()
+        if len(r2) >= 72 and r2[4:8] == b"\xfe\x53\x4d\x42":
+            if r2[70] & 0x02:
+                print(f"{GREEN}[OK] SMBv2/v3 Signing is REQUIRED.{RESET}")
+            else:
+                report_issue(
+                    findings, "Network & SMB", "HIGH",
+                    "SMBv2/v3 Signing Not Required (NTLM Relay Risk)",
+                    f"Target {ip} does not require SMB message signing.",
+                    [
+                        "GUI: gpmc.msc -> Default Domain Policy -> Security Options -> Enable 'Microsoft network server: Digitally sign communications (always)'.",
+                        "PowerShell: Set-SmbServerConfiguration -RequireSecuritySignature $true -Force"
+                    ]
+                )
+    except Exception as e:
+        print(f"{YELLOW}[!] SMBv2/v3 signing check error: {e}{RESET}")
+ 
+def export_reports(cfg, findings):
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    jf, hf = f"ad_report_{ts}.json", f"ad_report_{ts}.html"
+    with open(jf, "w") as f:
+        json.dump({"author": "Taidor Lam", "domain": cfg["domain"], "ip": cfg["ip"], "findings": findings}, f, indent=4)
+    rows = "".join([f"<tr><td><b>{x['severity']}</b></td><td>{x['category']}</td><td><b>{x['title']}</b><br>{x['details']}</td><td>{x['remediation']}</td></tr>" for x in findings]) or "<tr><td colspan=4>No issues found</td></tr>"
+    with open(hf, "w") as f:
+        f.write(f"<html><body style='font-family:sans-serif;background:#12161f;color:#fff;padding:20px'><h1>AD Hardening Report (Code by Taidor Lam)</h1><p>Domain: {cfg['domain']} ({cfg['ip']})</p><table border=1 cellpadding=8 style='border-collapse:collapse;width:100%'><tr><th>Severity</th><th>Category</th><th>Finding</th><th>Remediation</th></tr>{rows}</table></body></html>")
+    print(f"\n{GREEN}[+] Saved {jf} and {hf}{RESET}")
+
+def configure_target():
+    print(f"\n{CYAN}[*] Configure Active Directory Target{RESET}")
+    ip = input(f"{WHITE}  Enter DC IP: {RESET}").strip() or "192.168.56.10"
+    domain = input(f"{WHITE}  Enter Domain [lamrut.com]: {RESET}").strip() or "lamrut.com"
+    user = input(f"{WHITE}  Enter Username [jadmin]: {RESET}").strip() or "jadmin"
+    password = getpass.getpass(f"{WHITE}  Enter Password: {RESET}")
+    ldaps = input(f"{WHITE}  Use LDAPS Port 636? (y/N): {RESET}").strip().lower() == "y"
+    return {"ip": ip, "domain": domain, "user": user, "password": password, "ldaps": ldaps}
+
+def main():
+    cfg = None
+    while True:
+        print_banner()
+        print(f"{GREEN}  Target: {cfg['user']}@{cfg['domain']} ({cfg['ip']}){RESET}\n" if cfg else f"{YELLOW}  Target: Not Configured (Select [0] first){RESET}\n")
+        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} Full Audit + Export HTML/JSON Report\n  {RED}[99]{WHITE} Exit\n")
+        ch = input(f"{CYAN}ad-hardener > {RESET}").strip()
+        if ch == "99":
+            sys.exit(0)
+        elif ch == "0":
+            cfg = configure_target()
+        elif ch in ["1", "2", "3", "4", "5"]:
+            if not cfg:
+                cfg = configure_target()
+            findings = []
+            if ch == "4":
+                check_smb_hardening(cfg["ip"], findings)
+            else:
+                conn = connect_ad(cfg)
+                if conn:
+                    bdn = get_base_dn(cfg["domain"])
+                    if ch in ["1", "5"]:
+                        audit_core_policies(conn, bdn, cfg, findings)
+                    if ch in ["2", "5"]:
+                        audit_privileged_groups(conn, bdn, findings)
+                    if ch in ["3", "5"]:
+                        audit_stale_accounts(conn, bdn, findings, 90)
+                    conn.unbind()
+                if ch == "5":
+                    check_smb_hardening(cfg["ip"], findings)
+                    export_reports(cfg, findings)
+            input(f"\n{YELLOW}Press Enter to return to menu...{RESET}")
+
+if __name__ == "__main__":
+    main()
