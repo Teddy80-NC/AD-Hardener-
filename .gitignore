@@ -1,0 +1,7 @@
+build/
+dist/
+build_venv/
+*.spec
+__pycache__/
+ad_report_*.json
+ad_report_*.html
