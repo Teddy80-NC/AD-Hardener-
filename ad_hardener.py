@@ -256,6 +256,57 @@ def check_smb_hardening(ip, findings):
     except Exception as e:
         print(f"{YELLOW}[!] SMBv2/v3 signing check error: {e}{RESET}")
  
+
+def audit_winrm_hardening(ip, findings):
+    print(f"\n{CYAN}--- [6] WinRM & Remote Management Exposure Audit ({ip}) ---{RESET}")
+    for port, proto, sev in [(5985, "HTTP (Unencrypted)", "HIGH"), (5986, "HTTPS (Encrypted)", "LOW")]:
+        try:
+            s = socket.create_connection((ip, port), timeout=3)
+            s.close()
+            if port == 5985:
+                report_issue(
+                    findings, "Remote Management", sev,
+                    f"Unencrypted WinRM HTTP Port {port} Open",
+                    f"Target {ip} accepts WinRM connections over cleartext HTTP ({port}).",
+                    [
+                        "GUI: gpmc.msc -> Computer Configuration -> Policies -> Administrative Templates -> Windows Components -> Windows Remote Management (WinRM) -> WinRM Service -> Disable 'Allow unencrypted traffic'.",
+                        "PowerShell: Set-Item -Path WSMan:\\localhost\\Service\\AllowUnencrypted -Value $false; netsh advfirewall firewall set rule group=\"Windows Remote Management\" new enable=no"
+                    ]
+                )
+            else:
+                print(f"{YELLOW}[INFO] Encrypted WinRM HTTPS (Port {port}) is reachable on {ip}.{RESET}")
+                print("   -> Hardening Tip: Restrict Port 5986 via Windows Firewall to Tier-0 Jump Hosts only.")
+        except Exception:
+            print(f"{GREEN}[OK] WinRM {proto} Port {port} is closed or filtered.{RESET}")
+
+def audit_tier0_protections(conn, base_dn, findings):
+    print(f"\n{CYAN}--- [7] Tier-0 Protected Users & AdminSDHolder Hygiene ---{RESET}")
+    conn.search(base_dn, "(&(objectClass=group)(cn=Protected Users))", attributes=["distinguishedName"])
+    if not conn.entries:
+        print(f"{YELLOW}[WARNING] 'Protected Users' security group not found (requires Windows Server 2012 R2+ domain functional level).{RESET}")
+        return
+    pu_dn = conn.entries[0].distinguishedName.value
+    conn.search(base_dn, f"(&(objectCategory=person)(objectClass=user)(memberOf:1.2.840.113556.1.4.1941:={pu_dn}))", attributes=["sAMAccountName"])
+    pu_members = [str(m.sAMAccountName) for m in conn.entries]
+
+    conn.search(base_dn, "(&(objectClass=group)(cn=Domain Admins))", attributes=["distinguishedName"])
+    if conn.entries:
+        da_dn = conn.entries[0].distinguishedName.value
+        conn.search(base_dn, f"(&(objectCategory=person)(objectClass=user)(memberOf:1.2.840.113556.1.4.1941:={da_dn}))", attributes=["sAMAccountName"])
+        unprotected_admins = [str(m.sAMAccountName) for m in conn.entries if str(m.sAMAccountName) not in pu_members and str(m.sAMAccountName).lower() != "administrator"]
+        if unprotected_admins:
+            report_issue(
+                findings, "Credential Protection", "MEDIUM",
+                "Domain Admins Not in 'Protected Users' Group",
+                f"Accounts missing Protected Users hardening: {', '.join(unprotected_admins)}",
+                [
+                    "GUI: Open dsa.msc -> Users -> 'Protected Users' -> Members -> Add privileged admin accounts (blocks NTLM auth, DES/RC4, and credential caching).",
+                    f"PowerShell: Add-ADGroupMember -Identity 'Protected Users' -Members {','.join(unprotected_admins)}"
+                ]
+            )
+        else:
+            print(f"{GREEN}[OK] All secondary Domain Admins are hardened inside 'Protected Users'.{RESET}")
+
 def export_reports(cfg, findings):
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     jf, hf = f"ad_report_{ts}.json", f"ad_report_{ts}.html"
@@ -296,18 +347,20 @@ def main():
     while True:
         print_banner()
         print(f"{GREEN}  Target: {cfg['user']}@{cfg['domain']} ({cfg['ip']}){RESET}\n" if cfg else f"{YELLOW}  Target: Not Configured (Select [0] first){RESET}\n")
-        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} Full Audit + Export HTML/JSON Report\n  {RED}[99]{WHITE} Exit\n")
+        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {RED}[99]{WHITE} Exit\n")
         ch = input(f"{CYAN}ad-hardener > {RESET}").strip()
         if ch == "99":
             sys.exit(0)
         elif ch == "0":
             cfg = configure_target()
-        elif ch in ["1", "2", "3", "4", "5"]:
+        elif ch in ["1", "2", "3", "4", "5", "6", "7"]:
             if not cfg:
                 cfg = configure_target()
             findings = []
             if ch == "4":
                 check_smb_hardening(cfg["ip"], findings)
+            elif ch == "6":
+                audit_winrm_hardening(cfg["ip"], findings)
             else:
                 conn = connect_ad(cfg)
                 if conn:
@@ -318,9 +371,12 @@ def main():
                         audit_privileged_groups(conn, bdn, findings)
                     if ch in ["3", "5"]:
                         audit_stale_accounts(conn, bdn, findings, 90)
+                    if ch in ["7", "5"]:
+                        audit_tier0_protections(conn, bdn, findings)
                     conn.unbind()
                 if ch == "5":
                     check_smb_hardening(cfg["ip"], findings)
+                    audit_winrm_hardening(cfg["ip"], findings)
                     export_reports(cfg, findings)
             input(f"\n{YELLOW}Press Enter to return to menu...{RESET}")
 
