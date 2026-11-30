@@ -5,3 +5,4 @@ build_venv/
 __pycache__/
 ad_report_*.json
 ad_report_*.html
+ad_remediate_*.ps1
