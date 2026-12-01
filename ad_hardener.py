@@ -445,6 +445,80 @@ def audit_kerberoast_and_quota(conn, base_dn, findings):
         else:
             print(f"{GREEN}[OK] ms-DS-MachineAccountQuota is hardened to 0.{RESET}")
 
+
+def audit_laps_deployment(conn, base_dn, findings):
+    print(f"\n{CYAN}--- Local Administrator Password Solution (LAPS) Audit ---{RESET}")
+    # Check both Windows LAPS (msLAPS-PasswordExpirationTime) and Legacy LAPS (ms-Mcs-AdmPwdExpirationTime)
+    conn.search(
+        base_dn,
+        "(&(objectCategory=computer)(!(userAccountControl:1.2.840.113556.1.4.803:=8192))(!(userAccountControl:1.2.840.113556.1.4.803:=2)))",
+        attributes=["sAMAccountName", "msLAPS-PasswordExpirationTime", "ms-Mcs-AdmPwdExpirationTime"]
+    )
+    if not conn.entries:
+        print(f"{YELLOW}[INFO] No member workstations or servers found in {base_dn} to evaluate LAPS.{RESET}")
+        return
+
+    unmanaged = []
+    for comp in conn.entries:
+        name = str(comp.sAMAccountName)
+        win_laps = comp["msLAPS-PasswordExpirationTime"].value if "msLAPS-PasswordExpirationTime" in comp else None
+        leg_laps = comp["ms-Mcs-AdmPwdExpirationTime"].value if "ms-Mcs-AdmPwdExpirationTime" in comp else None
+        if not win_laps and not leg_laps:
+            unmanaged.append(name)
+
+    if unmanaged:
+        report_issue(
+            findings, "Endpoint Hardening", "HIGH",
+            f"Computers Missing LAPS Password Management ({len(unmanaged)}/{len(conn.entries)})",
+            f"Workstations/servers without LAPS rotation: {', '.join(unmanaged[:10])}{'...' if len(unmanaged) > 10 else ''}",
+            [
+                "GUI: gpmc.msc -> Computer Configuration -> Policies -> Administrative Templates -> System -> LAPS -> Enable 'Configure password backup directory' (Active Directory).",
+                "PowerShell: Update-LapsADSchema; Set-LapsADComputerSelfPermission -Identity 'OU=Workstations," + base_dn + "'"
+            ]
+        )
+    else:
+        print(f"{GREEN}[OK] All {len(conn.entries)} domain member computers are protected by LAPS.{RESET}")
+
+def audit_adcs_esc1(conn, base_dn, findings):
+    print(f"\n{CYAN}--- AD CS Certificate Template (ESC1) Exposure Audit ---{RESET}")
+    config_dn = f"CN=Certificate Templates,CN=Public Key Services,CN=Services,CN=Configuration,{base_dn}"
+    try:
+        conn.search(
+            config_dn,
+            "(objectClass=pKICertificateTemplate)",
+            attributes=["cn", "msPKI-Certificate-Name-Flag", "pKIExtendedKeyUsage"]
+        )
+    except Exception:
+        print(f"{GREEN}[OK] Active Directory Certificate Services (AD CS) configuration container not present.{RESET}")
+        return
+
+    if not conn.entries:
+        print(f"{GREEN}[OK] No AD CS certificate templates found.{RESET}")
+        return
+
+    # Flag 0x1 = CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT; Client Auth EKU = 1.3.6.1.5.5.7.3.2
+    client_auth_ekus = {"1.3.6.1.5.5.7.3.2", "1.3.6.1.5.2.3.4", "1.3.6.1.4.1.311.20.2.2", "2.5.29.37.0"}
+    esc1_candidates = []
+    for tmpl in conn.entries:
+        cname = str(tmpl.cn)
+        name_flag = int(tmpl["msPKI-Certificate-Name-Flag"].value) if "msPKI-Certificate-Name-Flag" in tmpl and tmpl["msPKI-Certificate-Name-Flag"].value else 0
+        ekus = set(str(x) for x in tmpl["pKIExtendedKeyUsage"].values) if "pKIExtendedKeyUsage" in tmpl and tmpl["pKIExtendedKeyUsage"].values else set()
+        if (name_flag & 0x1) and (ekus & client_auth_ekus):
+            esc1_candidates.append(cname)
+
+    if esc1_candidates:
+        report_issue(
+            findings, "AD CS Security", "CRITICAL",
+            f"Potential ESC1 Vulnerable Certificate Templates ({len(esc1_candidates)})",
+            f"Templates allowing Enrollee Supplies Subject + Client Auth: {', '.join(esc1_candidates)}",
+            [
+                "GUI: Open certtmpl.msc -> Template Properties -> Subject Name tab -> Change from 'Supply in the request' to 'Build from this Active Directory information' (or require CA Certificate Manager Approval).",
+                "Audit ACLs on these templates to ensure 'Domain Users' / 'Authenticated Users' do not hold Enroll or Autoenroll permissions."
+            ]
+        )
+    else:
+        print(f"{GREEN}[OK] No ESC1 (Enrollee Supplies Subject + Client Auth) certificate templates detected.{RESET}")
+
 def export_reports(cfg, findings):
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     jf, hf = f"ad_report_{ts}.json", f"ad_report_{ts}.html"
@@ -491,7 +565,7 @@ def main():
             sys.exit(0)
         elif ch == "0":
             cfg = configure_target()
-        elif ch in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]:
+        elif ch in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]:
             if not cfg:
                 cfg = configure_target()
             findings = []
@@ -517,6 +591,10 @@ def main():
                         audit_tier0_protections(conn, bdn, findings)
                     if ch in ["10", "5"]:
                         audit_kerberoast_and_quota(conn, bdn, findings)
+                    if ch in ["11", "5"]:
+                        audit_laps_deployment(conn, bdn, findings)
+                    if ch in ["12", "5"]:
+                        audit_adcs_esc1(conn, bdn, findings)
                     conn.unbind()
                 if ch == "5":
                     check_smb_hardening(cfg["ip"], findings)
