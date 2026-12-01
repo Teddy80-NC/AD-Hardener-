@@ -1,0 +1,42 @@
+name: Build Windows Executable on Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ldap3 pyinstaller
+
+      - name: Compile Windows EXE
+        run: |
+          pyinstaller --onefile --hiddenimport=ldap3 --name ad_hardener ad_hardener.py
+
+      - name: Generate SHA-256 Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash .\dist\ad_hardener.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  ad_hardener.exe" | Out-File -FilePath .\dist\ad_hardener.exe.sha256 -Encoding ascii
+
+      - name: Upload Windows EXE to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ad_hardener.exe
+            dist/ad_hardener.exe.sha256
