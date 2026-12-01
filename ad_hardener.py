@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, sys, time, ssl, json, socket, getpass
+import os, sys, time, ssl, json, socket, shutil, getpass, subprocess
 from datetime import datetime, timezone, timedelta
 from ldap3 import Server, Connection, ALL, Tls
 
@@ -347,6 +347,104 @@ def audit_tier0_protections(conn, base_dn, findings):
         else:
             print(f"{GREEN}[OK] All secondary Domain Admins are hardened inside 'Protected Users'.{RESET}")
 
+
+def audit_linux_realm_integration(cfg, findings):
+    print(f"\n{CYAN}--- Linux AD Integration (realm discover / join & pam-auth) ---{RESET}")
+    domain = cfg["domain"]
+    if not shutil.which("realm"):
+        print(f"{YELLOW}[!] 'realmd' is not installed on this Linux host.{RESET}")
+        print("   -> Install with: sudo apt update && sudo apt install -y realmd sssd sssd-tools libnss-sss libpam-sss adcli samba-common-bin")
+        return
+
+    print(f"{CYAN}[*] Running: realm discover {domain}{RESET}")
+    res = subprocess.run(["realm", "discover", domain], capture_output=True, text=True)
+    if res.returncode == 0 and res.stdout.strip():
+        print(f"{GREEN}[OK] Domain discovered via realmd:{RESET}")
+        for line in res.stdout.strip().splitlines():
+            print(f"   {line}")
+    else:
+        print(f"{RED}[!] realm discover failed for {domain}: {res.stderr.strip()}{RESET}")
+        print(f"   -> Tip: Ensure /etc/resolv.conf points to your Domain Controller IP ({cfg['ip']}).")
+
+    list_res = subprocess.run(["realm", "list"], capture_output=True, text=True)
+    if domain.lower() in list_res.stdout.lower():
+        print(f"{GREEN}[OK] This Linux host is already joined to {domain}.{RESET}")
+    else:
+        print(f"{YELLOW}[INFO] This Linux host is NOT currently joined to {domain}.{RESET}")
+        do_join = input(f"{WHITE}  Would you like to join this Linux host to {domain} now via 'realm join'? (y/N): {RESET}").strip().lower()
+        if do_join == "y":
+            join_cmd = ["sudo", "realm", "join", "-U", cfg["user"], domain]
+            print(f"{CYAN}[*] Executing: {' '.join(join_cmd)}{RESET}")
+            subprocess.run(join_cmd)
+
+    print(f"\n{CYAN}[*] Checking PAM Authentication & Home Directory Policy (pam-auth-update){RESET}")
+    if os.path.exists("/usr/share/pam-configs/mkhomedir"):
+        print(f"{GREEN}[OK] PAM mkhomedir profile is available.{RESET}")
+    else:
+        print(f"{YELLOW}[WARNING] PAM mkhomedir profile missing.{RESET}")
+        print("   -> Remediation: Enable 'Create home directory on login' via: sudo pam-auth-update --enable mkhomedir")
+    run_pam = input(f"{WHITE}  Launch interactive 'sudo pam-auth-update' now to verify SSS/mkhomedir profiles? (y/N): {RESET}").strip().lower()
+    if run_pam == "y":
+        subprocess.run(["sudo", "pam-auth-update"])
+
+def audit_dns_axfr(cfg, findings):
+    print(f"\n{CYAN}--- DNS Zone Transfer (dig axfr) Audit ({cfg['domain']} @ {cfg['ip']}) ---{RESET}")
+    if not shutil.which("dig"):
+        print(f"{YELLOW}[!] 'dig' not found. Install with: sudo apt install -y dnsutils{RESET}")
+        return
+    res = subprocess.run(["dig", "axfr", f"@{cfg['ip']}", cfg["domain"]], capture_output=True, text=True, timeout=10)
+    out = res.stdout
+    if "Transfer failed" in out or "connection timed out" in out or "REFUSED" in out or "NOTAUTH" in out or "SOA" not in out:
+        print(f"{GREEN}[OK] Unauthenticated DNS Zone Transfer (AXFR) is BLOCKED on {cfg['ip']}.{RESET}")
+    else:
+        records = [l for l in out.splitlines() if l and not l.startswith(";")]
+        report_issue(
+            findings, "DNS Security", "HIGH",
+            f"Unauthenticated DNS Zone Transfer (AXFR) Allowed ({len(records)} records leaked)",
+            f"DNS server {cfg['ip']} allowed an anonymous AXFR dump of {cfg['domain']}.",
+            [
+                "GUI: Open dnsmgmt.msc -> Right-click Forward Lookup Zone -> Properties -> Zone Transfers tab -> Select 'Only to servers listed on the Name Servers tab'.",
+                f"PowerShell: Set-DnsServerPrimaryZone -Name '{cfg['domain']}' -SecureSecondaries TransferToZoneNameServer"
+            ]
+        )
+
+def audit_kerberoast_and_quota(conn, base_dn, findings):
+    print(f"\n{CYAN}--- Kerberoasting SPN & MachineAccountQuota Audit ---{RESET}")
+    conn.search(
+        base_dn,
+        "(&(objectCategory=person)(objectClass=user)(servicePrincipalName=*)(!(sAMAccountName=krbtgt))(!(userAccountControl:1.2.840.113556.1.4.803:=2)))",
+        attributes=["sAMAccountName", "servicePrincipalName"]
+    )
+    if conn.entries:
+        spn_users = [str(e.sAMAccountName) for e in conn.entries]
+        report_issue(
+            findings, "Kerberos Security", "HIGH",
+            f"User Accounts with SPNs Configured ({len(spn_users)} Kerberoastable)",
+            f"Enabled user accounts with SPNs: {', '.join(spn_users)}",
+            [
+                "Migrate service accounts to Group Managed Service Accounts (gMSAs) with automatic 120-character password rotation.",
+                "If standard user accounts must hold SPNs, enforce 25+ character random passwords and AES-256 encryption only."
+            ]
+        )
+    else:
+        print(f"{GREEN}[OK] No enabled standard user accounts with SPNs (Kerberoasting surface minimized).{RESET}")
+
+    conn.search(base_dn, "(objectClass=domainDNS)", attributes=["ms-DS-MachineAccountQuota"])
+    if conn.entries and conn.entries[0]["ms-DS-MachineAccountQuota"]:
+        quota = int(conn.entries[0]["ms-DS-MachineAccountQuota"].value)
+        if quota > 0:
+            report_issue(
+                findings, "Domain Hygiene", "MEDIUM",
+                f"Non-Zero MachineAccountQuota ({quota})",
+                f"Any authenticated domain user can add up to {quota} workstation(s) to Active Directory.",
+                [
+                    "GUI: Open adsiedit.msc -> Default naming context -> Domain root Properties -> Set 'ms-DS-MachineAccountQuota' to 0.",
+                    f"PowerShell: Set-ADDomain -Identity {base_dn} -Replace @{{'ms-DS-MachineAccountQuota'='0'}}"
+                ]
+            )
+        else:
+            print(f"{GREEN}[OK] ms-DS-MachineAccountQuota is hardened to 0.{RESET}")
+
 def export_reports(cfg, findings):
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     jf, hf = f"ad_report_{ts}.json", f"ad_report_{ts}.html"
@@ -387,13 +485,13 @@ def main():
     while True:
         print_banner(animate=(cfg is None))
         print(f"{GREEN}  Target: {cfg['user']}@{cfg['domain']} ({cfg['ip']}){RESET}\n" if cfg else f"{YELLOW}  Target: Not Configured (Select [0] first){RESET}\n")
-        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {RED}[99]{WHITE} Exit\n")
+        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {CYAN}[8]{WHITE} Linux AD Join & PAM Hardening (realm / pam-auth)\n  {CYAN}[9]{WHITE} Audit DNS Zone Transfer (dig axfr)\n  {CYAN}[10]{WHITE} Audit Kerberoasting SPNs & MachineAccountQuota\n  {RED}[99]{WHITE} Exit\n")
         ch = input(f"{CYAN}ad-hardener > {RESET}").strip()
         if ch == "99":
             sys.exit(0)
         elif ch == "0":
             cfg = configure_target()
-        elif ch in ["1", "2", "3", "4", "5", "6", "7"]:
+        elif ch in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]:
             if not cfg:
                 cfg = configure_target()
             findings = []
@@ -401,6 +499,10 @@ def main():
                 check_smb_hardening(cfg["ip"], findings)
             elif ch == "6":
                 audit_winrm_hardening(cfg["ip"], findings)
+            elif ch == "8":
+                audit_linux_realm_integration(cfg, findings)
+            elif ch == "9":
+                audit_dns_axfr(cfg, findings)
             else:
                 conn = connect_ad(cfg)
                 if conn:
@@ -413,10 +515,13 @@ def main():
                         audit_stale_accounts(conn, bdn, findings, 90)
                     if ch in ["7", "5"]:
                         audit_tier0_protections(conn, bdn, findings)
+                    if ch in ["10", "5"]:
+                        audit_kerberoast_and_quota(conn, bdn, findings)
                     conn.unbind()
                 if ch == "5":
                     check_smb_hardening(cfg["ip"], findings)
                     audit_winrm_hardening(cfg["ip"], findings)
+                    audit_dns_axfr(cfg, findings)
                     export_reports(cfg, findings)
             input(f"\n{YELLOW}Press Enter to return to menu...{RESET}")
 
