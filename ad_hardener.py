@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, sys, ssl, json, socket, getpass
+import os, sys, time, ssl, json, socket, getpass
 from datetime import datetime, timezone, timedelta
 from ldap3 import Server, Connection, ALL, Tls
 
@@ -10,7 +10,7 @@ RED, GREEN, YELLOW, CYAN, WHITE, BOLD, RESET = (
 def clear_screen():
     os.system("cls" if os.name == "nt" else "clear")
 
-def print_banner():
+def print_banner(animate=True):
     clear_screen()
     print(f"""{CYAN}{BOLD}
  █████╗ ██████╗     ██╗  ██╗ █████╗ ██████╗ ██████╗ ███████╗███╗   ██╗███████╗██████╗ 
@@ -21,6 +21,46 @@ def print_banner():
 ╚═╝  ╚═╝╚═════╝     ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═════╝ ╚══════╝╚═╝  ╚═══╝╚══════╝╚═╝  ╚═╝
 {WHITE}          Active Directory Defensive Auditing & Hardening Suite
 {YELLOW}                        [ Code by Taidor Lam ]{RESET}""")
+
+    osint_art = [
+        "   ██████╗ ███████╗██╗███╗   ██╗████████╗    ██████╗ ███████╗ ██████╗ ██████╗ ███╗   ██╗",
+        "  ██╔═══██╗██╔════╝██║████╗  ██║╚══██╔══╝    ██╔══██╗██╔════╝██╔════╝██╔═══██╗████╗  ██║",
+        "  ██║   ██║███████╗██║██╔██╗ ██║   ██║       ██████╔╝█████╗  ██║     ██║   ██║██╔██╗ ██║",
+        "  ██║   ██║╚════██║██║██║╚██╗██║   ██║       ██╔══██╗██╔══╝  ██║     ██║   ██║██║╚██╗██║",
+        "  ╚██████╔╝███████║██║██║ ╚████║   ██║       ██║  ██║███████╗╚██████╗╚██████╔╝██║ ╚████║",
+        "   ╚═════╝ ╚══════╝╚═╝╚═╝  ╚═══╝   ╚═╝       ╚═╝  ╚═╝╚══════╝ ╚═════╝ ╚═════╝ ╚═╝  ╚═══╝"
+    ]
+    print(f"{GREEN}{BOLD}")
+    for line in osint_art:
+        print(line)
+    print(f"{RESET}", end="")
+
+    width = 86
+    nodes = [(10, "[DNS]"), (28, "[LDAP]"), (48, "[SMB]"), (68, "[TIER-0]")]
+    if animate:
+        for scan_x in range(2, width - 4, 3):
+            bar = ["─"] * width
+            for pos, label in nodes:
+                color = GREEN if scan_x >= pos else WHITE
+                for i, ch in enumerate(label):
+                    if pos + i < width:
+                        bar[pos + i] = f"{color}{BOLD}{ch}{RESET}{CYAN}"
+            for s in range(5):
+                if 0 <= scan_x - s < width:
+                    bar[scan_x - s] = f"{YELLOW}{BOLD}█{RESET}{CYAN}"
+            sys.stdout.write(f"\033[2K\r  {CYAN}[{''.join(bar)}]{RESET}")
+            sys.stdout.flush()
+            time.sleep(0.03)
+        print()
+    else:
+        bar = ["─"] * width
+        for pos, label in nodes:
+            for i, ch in enumerate(label):
+                if pos + i < width:
+                    bar[pos + i] = f"{GREEN}{BOLD}{ch}{RESET}{CYAN}"
+        print(f"  {CYAN}[{''.join(bar)}]{RESET}")
+
+    print(f"{WHITE}        [ OSINT & Directory Reconnaissance • Attack Surface Enumeration • Hardening ]{RESET}\n")
 
 def get_base_dn(domain):
     return ",".join([f"DC={p}" for p in domain.split(".")])
@@ -345,7 +385,7 @@ def configure_target():
 def main():
     cfg = None
     while True:
-        print_banner()
+        print_banner(animate=(cfg is None))
         print(f"{GREEN}  Target: {cfg['user']}@{cfg['domain']} ({cfg['ip']}){RESET}\n" if cfg else f"{YELLOW}  Target: Not Configured (Select [0] first){RESET}\n")
         print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {RED}[99]{WHITE} Exit\n")
         ch = input(f"{CYAN}ad-hardener > {RESET}").strip()
