@@ -537,14 +537,100 @@ def audit_adcs_esc1(conn, base_dn, findings):
     else:
         print(f"{GREEN}[OK] No ESC1 (Enrollee Supplies Subject + Client Auth) certificate templates detected.{RESET}")
 
-def export_reports(cfg, findings):
+def export_reports(cfg, findings, passed=None):
+    if passed is None:
+        passed = []
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    jf, hf = f"ad_report_{ts}.json", f"ad_report_{ts}.html"
+    jf = f"ad_report_{ts}.json"
+    hf = f"ad_report_{ts}.html"
+
     with open(jf, "w") as f:
-        json.dump({"author": "Taidor Lam", "domain": cfg["domain"], "ip": cfg["ip"], "findings": findings}, f, indent=4)
-    rows = "".join([f"<tr><td><b>{x['severity']}</b></td><td>{x['category']}</td><td><b>{x['title']}</b><br>{x['details']}</td><td>{x['remediation']}</td></tr>" for x in findings]) or "<tr><td colspan=4>No issues found</td></tr>"
+        json.dump({
+            "author": "Taidor Lam",
+            "target": cfg["ip"],
+            "domain": cfg["domain"],
+            "timestamp": ts,
+            "summary": {"flagged_risks": len(findings), "passed_controls": len(passed)},
+            "flagged_risks": findings,
+            "passed_controls": passed
+        }, f, indent=2)
+
+    sev_colors = {"CRITICAL": "#b71c1c", "HIGH": "#d32f2f", "MEDIUM": "#f57c00", "LOW": "#1976d2"}
+    risk_rows = ""
+    if findings:
+        for item in findings:
+            c = sev_colors.get(item["severity"], "#333")
+            risk_rows += f"""
+            <tr>
+                <td><span style="background:{c};color:#fff;padding:4px 8px;border-radius:4px;font-weight:bold;font-size:12px;">{item['severity']}</span></td>
+                <td><b>{item['category']}</b></td>
+                <td><b>{item['title']}</b><br><small style="color:#444;">{item['details']}</small></td>
+                <td style="font-size:13px;">{item['remediation']}</td>
+            </tr>"""
+    else:
+        risk_rows = '<tr><td colspan="4" style="text-align:center;color:#2e7d32;font-weight:bold;">No security risks or misconfigurations detected!</td></tr>'
+
+    pass_rows = ""
+    if passed:
+        for item in passed:
+            pass_rows += f"""
+            <tr>
+                <td><span style="background:#2e7d32;color:#fff;padding:4px 8px;border-radius:4px;font-weight:bold;font-size:12px;">PASS</span></td>
+                <td><b>{item['category']}</b></td>
+                <td><b>{item['title']}</b></td>
+                <td style="font-size:13px;color:#333;">{item['details']}</td>
+            </tr>"""
+    else:
+        pass_rows = '<tr><td colspan="4" style="text-align:center;color:#666;">No passed compliance checks recorded in this run.</td></tr>'
+
+    html = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AD Hardener Compliance Report - {cfg['domain']}</title>
+<style>
+  body {{ font-family: 'Segoe UI', Arial, sans-serif; margin: 28px; background: #f4f6f9; color: #222; }}
+  .header {{ background: #0f172a; color: #fff; padding: 20px 24px; border-radius: 8px; margin-bottom: 22px; }}
+  .header h1 {{ margin: 0 0 6px 0; font-size: 24px; color: #38bdf8; }}
+  .badges {{ margin-top: 10px; }}
+  .badge-risk {{ background: #dc2626; color: #fff; padding: 5px 12px; border-radius: 20px; font-weight: bold; font-size: 13px; margin-right: 10px; }}
+  .badge-pass {{ background: #16a34a; color: #fff; padding: 5px 12px; border-radius: 20px; font-weight: bold; font-size: 13px; }}
+  h2.section-risk {{ color: #b91c1c; border-left: 5px solid #dc2626; padding-left: 10px; margin-top: 26px; }}
+  h2.section-pass {{ color: #15803d; border-left: 5px solid #16a34a; padding-left: 10px; margin-top: 34px; }}
+  table {{ width: 100%; border-collapse: collapse; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.08); border-radius: 6px; overflow: hidden; }}
+  th {{ background: #1e293b; color: #fff; text-align: left; padding: 11px 12px; font-size: 13px; }}
+  th.pass-th {{ background: #14532d; }}
+  td {{ padding: 11px 12px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }}
+  tr:last-child td {{ border-bottom: none; }}
+</style>
+</head>
+<body>
+  <div class="header">
+    <h1>AD Hardener — Active Directory Security &amp; Compliance Report</h1>
+    <div><b>Code by Taidor Lam</b> &nbsp;|&nbsp; Domain: <b>{cfg['domain']}</b> &nbsp;|&nbsp; Target DC: <b>{cfg['ip']}</b> &nbsp;|&nbsp; Generated: <b>{ts}</b></div>
+    <div class="badges">
+      <span class="badge-risk">Flagged Risks: {len(findings)}</span>
+      <span class="badge-pass">Passed Controls: {len(passed)}</span>
+    </div>
+  </div>
+
+  <h2 class="section-risk">1. Flagged Security Risks &amp; Misconfigurations ({len(findings)})</h2>
+  <table>
+    <tr><th style="width:100px;">Severity</th><th style="width:170px;">Category</th><th style="width:320px;">Finding &amp; Affected Objects</th><th>GUI &amp; PowerShell Remediation</th></tr>
+    {risk_rows}
+  </table>
+
+  <h2 class="section-pass">2. Passed Compliance Controls ({len(passed)})</h2>
+  <table>
+    <tr><th class="pass-th" style="width:100px;">Status</th><th class="pass-th" style="width:170px;">Category</th><th class="pass-th" style="width:320px;">Compliant Security Control</th><th class="pass-th">Verification Details</th></tr>
+    {pass_rows}
+  </table>
+</body>
+</html>"""
+
     with open(hf, "w") as f:
-        f.write(f"<html><body style='font-family:sans-serif;background:#12161f;color:#fff;padding:20px'><h1>AD Hardening Report (Code by Taidor Lam)</h1><p>Domain: {cfg['domain']} ({cfg['ip']})</p><table border=1 cellpadding=8 style='border-collapse:collapse;width:100%'><tr><th>Severity</th><th>Category</th><th>Finding</th><th>Remediation</th></tr>{rows}</table></body></html>")
+        f.write(html)
+
     ps_file = f"ad_remediate_{ts}.ps1"
     ps_lines = [
         f"# Automated Active Directory Hardening Script - Domain: {cfg['domain']} ({cfg['ip']})",
@@ -561,19 +647,11 @@ def export_reports(cfg, findings):
         ps_lines.append("")
     with open(ps_file, "w") as pf:
         pf.write("\n".join(ps_lines))
+
     abs_hf = os.path.abspath(hf)
     print(f"\n{GREEN}[+] Saved {jf}, {hf}, and {ps_file}{RESET}")
     print(f"{CYAN}[*] Open HTML Report:{RESET} file://{abs_hf}")
     print(f"{WHITE}    Command: firefox {hf} &   OR   xdg-open {hf} &{RESET}")
-
-def configure_target():
-    print(f"\n{CYAN}[*] Configure Active Directory Target{RESET}")
-    ip = input(f"{WHITE}  Enter DC IP: {RESET}").strip() or "192.168.56.10"
-    domain = input(f"{WHITE}  Enter Domain [tryme.com]: {RESET}").strip() or "tryme.com"
-    user = input(f"{WHITE}  Enter Username [username]: {RESET}").strip() or "username"
-    password = getpass.getpass(f"{WHITE}  Enter Password: {RESET}")
-    ldaps = input(f"{WHITE}  Use LDAPS Port 636? (y/N): {RESET}").strip().lower() == "y"
-    return {"ip": ip, "domain": domain, "user": user, "password": password, "ldaps": ldaps}
 
 def main():
     cfg = None
