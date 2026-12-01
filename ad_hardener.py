@@ -452,11 +452,25 @@ def audit_kerberoast_and_quota(conn, base_dn, findings):
 
 def audit_laps_deployment(conn, base_dn, findings):
     print(f"\n{CYAN}--- Local Administrator Password Solution (LAPS) Audit ---{RESET}")
-    # Check both Windows LAPS (msLAPS-PasswordExpirationTime) and Legacy LAPS (ms-Mcs-AdmPwdExpirationTime)
+    # Check which LAPS attributes exist in the AD schema
+    schema_attrs = conn.server.schema.attribute_types if conn.server.schema else {}
+    laps_attrs = [a for a in ["msLAPS-PasswordExpirationTime", "ms-Mcs-AdmPwdExpirationTime"] if a in schema_attrs]
+    if not laps_attrs:
+        report_issue(
+            findings, "Endpoint Hardening", "HIGH",
+            "LAPS Not Deployed (AD Schema Not Extended for LAPS)",
+            f"Neither Windows LAPS nor Legacy LAPS attributes exist in the {base_dn} schema.",
+            [
+                "PowerShell (Schema Admin on DC): Update-LapsADSchema",
+                "GUI: gpmc.msc -> Computer Configuration -> Policies -> Administrative Templates -> System -> LAPS -> Enable 'Configure password backup directory' (Active Directory)."
+            ]
+        )
+        return
+
     conn.search(
         base_dn,
         "(&(objectCategory=computer)(!(userAccountControl:1.2.840.113556.1.4.803:=8192))(!(userAccountControl:1.2.840.113556.1.4.803:=2)))",
-        attributes=["sAMAccountName", "msLAPS-PasswordExpirationTime", "ms-Mcs-AdmPwdExpirationTime"]
+        attributes=["sAMAccountName"] + laps_attrs
     )
     if not conn.entries:
         print(f"{YELLOW}[INFO] No member workstations or servers found in {base_dn} to evaluate LAPS.{RESET}")
