@@ -561,7 +561,10 @@ def export_reports(cfg, findings):
         ps_lines.append("")
     with open(ps_file, "w") as pf:
         pf.write("\n".join(ps_lines))
+    abs_hf = os.path.abspath(hf)
     print(f"\n{GREEN}[+] Saved {jf}, {hf}, and {ps_file}{RESET}")
+    print(f"{CYAN}[*] Open HTML Report:{RESET} file://{abs_hf}")
+    print(f"{WHITE}    Command: firefox {hf} &   OR   xdg-open {hf} &{RESET}")
 
 def configure_target():
     print(f"\n{CYAN}[*] Configure Active Directory Target{RESET}")
