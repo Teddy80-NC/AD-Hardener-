@@ -392,8 +392,12 @@ def audit_dns_axfr(cfg, findings):
     if not shutil.which("dig"):
         print(f"{YELLOW}[!] 'dig' not found. Install with: sudo apt install -y dnsutils{RESET}")
         return
-    res = subprocess.run(["dig", "axfr", f"@{cfg['ip']}", cfg["domain"]], capture_output=True, text=True, timeout=10)
-    out = res.stdout
+    try:
+        res = subprocess.run(["dig", "+time=4", "+tries=1", "axfr", f"@{cfg['ip']}", cfg["domain"]], capture_output=True, text=True, timeout=8)
+        out = res.stdout
+    except subprocess.TimeoutExpired:
+        print(f"{GREEN}[OK] Unauthenticated DNS Zone Transfer (AXFR) timed out / filtered on {cfg['ip']}.{RESET}")
+        return
     if "Transfer failed" in out or "connection timed out" in out or "REFUSED" in out or "NOTAUTH" in out or "SOA" not in out:
         print(f"{GREEN}[OK] Unauthenticated DNS Zone Transfer (AXFR) is BLOCKED on {cfg['ip']}.{RESET}")
     else:
