@@ -687,6 +687,7 @@ def main():
             if not cfg:
                 cfg = configure_target()
             findings = []
+            passed = []
             if ch == "4":
                 check_smb_hardening(cfg["ip"], findings, passed)
             elif ch == "6":
