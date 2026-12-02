@@ -62,6 +62,16 @@ def print_banner(animate=True):
 
     print(f"{WHITE}        [ OSINT & Directory Reconnaissance • Attack Surface Enumeration • Hardening ]{RESET}\n")
 
+def report_pass(passed, category, title, details):
+    print(f"{GREEN}[OK] {title}{RESET}")
+    if details:
+        print(f"   Details: {details}")
+    passed.append({
+        "category": category,
+        "title": title,
+        "details": details
+    })
+
 def get_base_dn(domain):
     return ",".join([f"DC={p}" for p in domain.split(".")])
 
@@ -90,7 +100,7 @@ def report_issue(findings, cat, sev, title, details, steps):
         "remediation": " | ".join(steps)
     })
 
-def audit_core_policies(conn, base_dn, cfg, findings):
+def audit_core_policies(conn, base_dn, cfg, findings, passed):
     print(f"\n{CYAN}--- [1] Core Domain Policy & User Security Flags ---{RESET}")
     if not cfg["ldaps"]:
         report_issue(
@@ -164,7 +174,7 @@ def audit_core_policies(conn, base_dn, cfg, findings):
     else:
         report_pass(passed, "Account & Kerberos Policy", f"All accounts require Kerberos pre-authentication.", "Verified compliant during automated AD Hardener audit.")
 
-def audit_privileged_groups(conn, base_dn, findings):
+def audit_privileged_groups(conn, base_dn, findings, passed):
     print(f"\n{CYAN}--- [2] Privileged Group Membership Audit (Tier-0) ---{RESET}")
     for grp in ["Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators"]:
         conn.search(base_dn, f"(&(objectClass=group)(cn={grp}))", attributes=["distinguishedName"])
@@ -208,7 +218,7 @@ def parse_ad_ts(val):
     except Exception:
         return None
 
-def audit_stale_accounts(conn, base_dn, findings, days=90):
+def audit_stale_accounts(conn, base_dn, findings, passed, days=90):
     print(f"\n{CYAN}--- [3] Stale & Inactive Accounts (>{days} Days) ---{RESET}")
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     conn.search(base_dn, "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))", attributes=["sAMAccountName", "lastLogonTimestamp"])
@@ -247,7 +257,7 @@ def audit_stale_accounts(conn, base_dn, findings, days=90):
            ]
         )
 
-def check_smb_hardening(ip, findings):
+def check_smb_hardening(ip, findings, passed):
     print(f"\n{CYAN}--- SMB Signing & SMBv1 Check ({ip}:445) ---{RESET}")
     v1 = b"\x00\x00\x00\x54\xff\x53\x4d\x42\x72\x00\x00\x00\x00\x18\x53\xc8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xfe\x00\x00\x00\x00\x00\x31\x00\x02\x4c\x41\x4e\x4d\x41\x4e\x31\x2e\x30\x00\x02\x4c\x4d\x31\x2e\x32\x58\x30\x30\x32\x00\x02\x4e\x54\x20\x4c\x41\x4e\x4d\x41\x4e\x20\x31\x2e\x30\x00\x02\x4e\x54\x20\x4c\x4d\x20\x30\x2e\x31\x32\x00"
     v2 = b"\x00\x00\x00\x5e\xfe\x53\x4d\x42\x40\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x24\x00\x02\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x02\x10\x02"
@@ -297,7 +307,7 @@ def check_smb_hardening(ip, findings):
         print(f"{YELLOW}[!] SMBv2/v3 signing check error: {e}{RESET}")
  
 
-def audit_winrm_hardening(ip, findings):
+def audit_winrm_hardening(ip, findings, passed):
     print(f"\n{CYAN}--- [6] WinRM & Remote Management Exposure Audit ({ip}) ---{RESET}")
     for port, proto, sev in [(5985, "HTTP (Unencrypted)", "HIGH"), (5986, "HTTPS (Encrypted)", "LOW")]:
         try:
@@ -319,7 +329,7 @@ def audit_winrm_hardening(ip, findings):
         except Exception:
             report_pass(passed, "Remote Management (WinRM)", f"WinRM {proto} Port {port} is closed or filtered.", "Verified compliant during automated AD Hardener audit.")
 
-def audit_tier0_protections(conn, base_dn, findings):
+def audit_tier0_protections(conn, base_dn, findings, passed):
     print(f"\n{CYAN}--- [7] Tier-0 Protected Users & AdminSDHolder Hygiene ---{RESET}")
     conn.search(base_dn, "(&(objectClass=group)(cn=Protected Users))", attributes=["distinguishedName"])
     if not conn.entries:
@@ -387,7 +397,7 @@ def audit_linux_realm_integration(cfg, findings):
     if run_pam == "y":
         subprocess.run(["sudo", "pam-auth-update"])
 
-def audit_dns_axfr(cfg, findings):
+def audit_dns_axfr(cfg, findings, passed):
     print(f"\n{CYAN}--- DNS Zone Transfer (dig axfr) Audit ({cfg['domain']} @ {cfg['ip']}) ---{RESET}")
     if not shutil.which("dig"):
         print(f"{YELLOW}[!] 'dig' not found. Install with: sudo apt install -y dnsutils{RESET}")
@@ -412,7 +422,7 @@ def audit_dns_axfr(cfg, findings):
             ]
         )
 
-def audit_kerberoast_and_quota(conn, base_dn, findings):
+def audit_kerberoast_and_quota(conn, base_dn, findings, passed):
     print(f"\n{CYAN}--- Kerberoasting SPN & MachineAccountQuota Audit ---{RESET}")
     conn.search(
         base_dn,
@@ -450,7 +460,7 @@ def audit_kerberoast_and_quota(conn, base_dn, findings):
             report_pass(passed, "Kerberos & Domain Hygiene", f"ms-DS-MachineAccountQuota is hardened to 0.", "Verified compliant during automated AD Hardener audit.")
 
 
-def audit_laps_deployment(conn, base_dn, findings):
+def audit_laps_deployment(conn, base_dn, findings, passed):
     print(f"\n{CYAN}--- Local Administrator Password Solution (LAPS) Audit ---{RESET}")
     # Check which LAPS attributes exist in the AD schema
     schema_attrs = conn.server.schema.attribute_types if conn.server.schema else {}
@@ -497,7 +507,7 @@ def audit_laps_deployment(conn, base_dn, findings):
     else:
         report_pass(passed, "Endpoint Hardening (LAPS)", f"All {len(conn.entries)} domain member computers are protected by LAPS.", "Verified compliant during automated AD Hardener audit.")
 
-def audit_adcs_esc1(conn, base_dn, findings):
+def audit_adcs_esc1(conn, base_dn, findings, passed):
     print(f"\n{CYAN}--- AD CS Certificate Template (ESC1) Exposure Audit ---{RESET}")
     config_dn = f"CN=Certificate Templates,CN=Public Key Services,CN=Services,CN=Configuration,{base_dn}"
     try:
@@ -678,37 +688,37 @@ def main():
                 cfg = configure_target()
             findings = []
             if ch == "4":
-                check_smb_hardening(cfg["ip"], findings)
+                check_smb_hardening(cfg["ip"], findings, passed)
             elif ch == "6":
-                audit_winrm_hardening(cfg["ip"], findings)
+                audit_winrm_hardening(cfg["ip"], findings, passed)
             elif ch == "8":
                 audit_linux_realm_integration(cfg, findings)
             elif ch == "9":
-                audit_dns_axfr(cfg, findings)
+                audit_dns_axfr(cfg, findings, passed)
             else:
                 conn = connect_ad(cfg)
                 if conn:
                     bdn = get_base_dn(cfg["domain"])
                     if ch in ["1", "5"]:
-                        audit_core_policies(conn, bdn, cfg, findings)
+                        audit_core_policies(conn, bdn, cfg, findings, passed)
                     if ch in ["2", "5"]:
-                        audit_privileged_groups(conn, bdn, findings)
+                        audit_privileged_groups(conn, bdn, findings, passed)
                     if ch in ["3", "5"]:
-                        audit_stale_accounts(conn, bdn, findings, 90)
+                        audit_stale_accounts(conn, bdn, findings, passed, 90)
                     if ch in ["7", "5"]:
-                        audit_tier0_protections(conn, bdn, findings)
+                        audit_tier0_protections(conn, bdn, findings, passed)
                     if ch in ["10", "5"]:
-                        audit_kerberoast_and_quota(conn, bdn, findings)
+                        audit_kerberoast_and_quota(conn, bdn, findings, passed)
                     if ch in ["11", "5"]:
-                        audit_laps_deployment(conn, bdn, findings)
+                        audit_laps_deployment(conn, bdn, findings, passed)
                     if ch in ["12", "5"]:
-                        audit_adcs_esc1(conn, bdn, findings)
+                        audit_adcs_esc1(conn, bdn, findings, passed)
                     conn.unbind()
                 if ch == "5":
-                    check_smb_hardening(cfg["ip"], findings)
-                    audit_winrm_hardening(cfg["ip"], findings)
-                    audit_dns_axfr(cfg, findings)
-                    export_reports(cfg, findings)
+                    check_smb_hardening(cfg["ip"], findings, passed)
+                    audit_winrm_hardening(cfg["ip"], findings, passed)
+                    audit_dns_axfr(cfg, findings, passed)
+                    export_reports(cfg, findings, passed)
             input(f"\n{YELLOW}Press Enter to return to menu...{RESET}")
 
 if __name__ == "__main__":
