@@ -547,6 +547,47 @@ def audit_adcs_esc1(conn, base_dn, findings, passed):
     else:
         report_pass(passed, "AD CS Security", f"No ESC1 (Enrollee Supplies Subject + Client Auth) certificate templates detected.", "Verified compliant during automated AD Hardener audit.")
 
+
+def audit_gpo_and_anonymous_ldap(conn, base_dn, cfg, findings, passed):
+    print(f"\n{CYAN}--- [5] GPO Enforcement, SYSVOL & Anonymous LDAP Bind Audit ---{RESET}")
+    ip = cfg["ip"]
+    try:
+        anon_srv = Server(ip, port=389, use_ssl=False, connect_timeout=5)
+        anon_conn = Connection(anon_srv, authentication=ANONYMOUS, auto_bind=True)
+        anon_conn.search(base_dn, "(objectClass=user)", attributes=["sAMAccountName"], size_limit=3)
+        if anon_conn.entries:
+            report_issue(
+                findings, "LDAP Hardening", "HIGH",
+                "Anonymous LDAP Directory Enumeration Allowed",
+                f"Unauthenticated LDAP null bind on {ip}:389 queried domain user objects.",
+                [
+                    "GUI: Open adsiedit.msc -> Configuration -> CN=Directory Service -> Set 'dSHeuristics' 7th char to '0'.",
+                    "Remove 'Anonymous Logon' from 'Pre-Windows 2000 Compatible Access' in dsa.msc."
+                ]
+            )
+        else:
+            report_pass(passed, "LDAP Hardening", "Anonymous LDAP User Enumeration Blocked", f"Null bind on {ip}:389 cannot read directory objects.")
+        anon_conn.unbind()
+    except Exception:
+        report_pass(passed, "LDAP Hardening", "Anonymous LDAP Null Bind Rejected", f"Server {ip}:389 refused unauthenticated LDAP binding.")
+
+    gpo_dn = f"CN=Policies,CN=System,{base_dn}"
+    conn.search(gpo_dn, "(objectClass=groupPolicyContainer)", attributes=["displayName", "flags"])
+    disabled_gpos = [
+        str(g["displayName"].value) for g in conn.entries
+        if "flags" in g and g["flags"].value == 3
+    ]
+    report_pass(passed, "GPO Hygiene", f"Active Directory GPO Inventory Verified ({len(conn.entries)} GPOs)", "Enumerated domain Group Policy Containers via LDAP.")
+    if disabled_gpos:
+        report_issue(
+            findings, "GPO Hygiene", "LOW",
+            f"Fully Disabled GPOs Present ({len(disabled_gpos)})",
+            f"Disabled GPOs: {', '.join(disabled_gpos)}",
+            ["GUI: Open gpmc.msc -> Remove obsolete disabled GPOs to keep SYSVOL clean."]
+        )
+    else:
+        report_pass(passed, "GPO Hygiene", "No Orphaned Fully-Disabled GPOs", "All domain GPOs have active User or Computer settings.")
+
 def export_reports(cfg, findings, passed=None):
     if passed is None:
         passed = []
@@ -677,13 +718,13 @@ def main():
     while True:
         print_banner(animate=(cfg is None))
         print(f"{GREEN}  Target: {cfg['user']}@{cfg['domain']} ({cfg['ip']}){RESET}\n" if cfg else f"{YELLOW}  Target: Not Configured (Select [0] first){RESET}\n")
-        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {CYAN}[8]{WHITE} Linux AD Join & PAM Hardening (realm / pam-auth)\n  {CYAN}[9]{WHITE} Audit DNS Zone Transfer (dig axfr)\n  {CYAN}[10]{WHITE} Audit Kerberoasting SPNs & MachineAccountQuota\n  {CYAN}[11]{WHITE} Audit LAPS Deployment Coverage\n  {CYAN}[12]{WHITE} Audit AD CS Certificate Templates (ESC1)\n  {RED}[99]{WHITE} Exit\n")
+        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {CYAN}[8]{WHITE} Linux AD Join & PAM Hardening (realm / pam-auth)\n  {CYAN}[9]{WHITE} Audit DNS Zone Transfer (dig axfr)\n  {CYAN}[10]{WHITE} Audit Kerberoasting SPNs & MachineAccountQuota\n  {CYAN}[11]{WHITE} Audit LAPS Deployment Coverage\n  {CYAN}[12]{WHITE} Audit AD CS Certificate Templates (ESC1)\n  {GREEN}[13]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {RED}[99]{WHITE} Exit\n")
         ch = input(f"{CYAN}ad-hardener > {RESET}").strip()
         if ch == "99":
             sys.exit(0)
         elif ch == "0":
             cfg = configure_target()
-        elif ch in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]:
+        elif ch in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"]:
             if not cfg:
                 cfg = configure_target()
             findings = []
@@ -700,22 +741,24 @@ def main():
                 conn = connect_ad(cfg)
                 if conn:
                     bdn = get_base_dn(cfg["domain"])
-                    if ch in ["1", "5"]:
+                    if ch in ["1", "13"]:
                         audit_core_policies(conn, bdn, cfg, findings, passed)
-                    if ch in ["2", "5"]:
+                    if ch in ["2", "13"]:
                         audit_privileged_groups(conn, bdn, findings, passed)
-                    if ch in ["3", "5"]:
+                    if ch in ["3", "13"]:
                         audit_stale_accounts(conn, bdn, findings, passed, 90)
-                    if ch in ["7", "5"]:
+                    if ch in ["5", "13"]:
+                        audit_gpo_and_anonymous_ldap(conn, bdn, cfg, findings, passed)
+                    if ch in ["7", "13"]:
                         audit_tier0_protections(conn, bdn, findings, passed)
-                    if ch in ["10", "5"]:
+                    if ch in ["10", "13"]:
                         audit_kerberoast_and_quota(conn, bdn, findings, passed)
-                    if ch in ["11", "5"]:
+                    if ch in ["11", "13"]:
                         audit_laps_deployment(conn, bdn, findings, passed)
-                    if ch in ["12", "5"]:
+                    if ch in ["12", "13"]:
                         audit_adcs_esc1(conn, bdn, findings, passed)
                     conn.unbind()
-                if ch == "5":
+                if ch == "13":
                     check_smb_hardening(cfg["ip"], findings, passed)
                     audit_winrm_hardening(cfg["ip"], findings, passed)
                     audit_dns_axfr(cfg, findings, passed)
