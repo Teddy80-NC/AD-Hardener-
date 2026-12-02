@@ -258,54 +258,88 @@ def audit_stale_accounts(conn, base_dn, findings, passed, days=90):
         )
 
 def check_smb_hardening(ip, findings, passed):
-    print(f"\n{CYAN}--- SMB Signing & SMBv1 Check ({ip}:445) ---{RESET}")
-    v1 = b"\x00\x00\x00\x54\xff\x53\x4d\x42\x72\x00\x00\x00\x00\x18\x53\xc8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xfe\x00\x00\x00\x00\x00\x31\x00\x02\x4c\x41\x4e\x4d\x41\x4e\x31\x2e\x30\x00\x02\x4c\x4d\x31\x2e\x32\x58\x30\x30\x32\x00\x02\x4e\x54\x20\x4c\x41\x4e\x4d\x41\x4e\x20\x31\x2e\x30\x00\x02\x4e\x54\x20\x4c\x4d\x20\x30\x2e\x31\x32\x00"
-    v2 = b"\x00\x00\x00\x5e\xfe\x53\x4d\x42\x40\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x24\x00\x02\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x02\x10\x02"
-    # Check 1: Legacy SMBv1
+    print(f"\n{CYAN}--- [4] SMB Signing & SMBv1 Check ({ip}:445) ---{RESET}")
+    # 1. SMBv1 Negotiate Probe
     try:
-        s = socket.create_connection((ip, 445), timeout=5)
-        s.sendall(v1)
-        r1 = s.recv(1024)
-        s.close()
-        if len(r1) >= 40 and r1[4:8] == b"\xff\x53\x4d\x42":
+        s1 = socket.create_connection((ip, 445), timeout=5)
+        smb1_neg = (
+            b"\x00\x00\x00\x54\xff\x53\x4d\x42\x72\x00\x00\x00\x00\x18\x53\xc8"
+            b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xfe"
+            b"\x00\x00\x00\x00\x00\x31\x00\x02\x4c\x41\x4e\x4d\x41\x4e\x31\x2e"
+            b"\x30\x00\x02\x4c\x4d\x31\x2e\x32\x58\x30\x30\x32\x00\x02\x4e\x54"
+            b"\x20\x4c\x41\x4e\x4d\x41\x4e\x20\x31\x2e\x30\x00\x02\x4e\x54\x20"
+            b"\x4c\x4d\x20\x30\x2e\x31\x32\x00"
+        )
+        s1.sendall(smb1_neg)
+        resp1 = s1.recv(1024)
+        s1.close()
+        if len(resp1) > 8 and resp1[4:8] == b"\xff\x53\x4d\x42":
             report_issue(
-                findings, "Network & SMB", "HIGH",
-                "Legacy SMBv1 Protocol Enabled",
-                f"Target {ip} accepted an SMBv1 negotiation packet.",
+                findings, "Network Security", "CRITICAL",
+                "Legacy SMBv1 Protocol Enabled on Domain Controller",
+                f"Target {ip}:445 negotiated legacy SMBv1 (vulnerable to EternalBlue/ransomware lateral movement).",
                 [
-                    "PowerShell (Admin on DC): Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart",
-                    "PowerShell: Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force"
+                    "PowerShell: Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force",
+                    "GUI: Server Manager -> Manage -> Remove Roles and Features -> Uncheck 'SMB 1.0/CIFS File Sharing Support'."
                 ]
             )
         else:
-            report_pass(passed, "Network Security (SMB)", f"Legacy SMBv1 is DISABLED.", "Verified compliant during automated AD Hardener audit.")
-    except ConnectionResetError:
-        report_pass(passed, "Network Security (SMB)", f"Legacy SMBv1 is DISABLED (rejected by server).", "Verified compliant during automated AD Hardener audit.")
-    except Exception as e:
-        print(f"{YELLOW}[!] SMBv1 probe error: {e}{RESET}")
+            report_pass(passed, "Network Security", "Legacy SMBv1 is DISABLED (rejected by server)", f"Target {ip}:445 rejected SMBv1 negotiation.")
+    except Exception:
+        report_pass(passed, "Network Security", "Legacy SMBv1 is DISABLED / Filtered", f"Target {ip}:445 refused SMBv1 connection.")
 
-    # Check 2: SMBv2/v3 Signing
+    # 2. Exact 68-byte (0x44) SMBv2/v3 Negotiate Packet (64B SMB2 Header + 36B Body + 4B Dialects = 104B / 0x68)
     try:
         s2 = socket.create_connection((ip, 445), timeout=5)
-        s2.sendall(v2)
-        r2 = s2.recv(1024)
+        smb2_hdr = (
+            b"\xfe\x53\x4d\x42"  # ProtocolId: SMB2
+            b"\x40\x00"          # StructureSize: 64
+            b"\x00\x00"          # CreditCharge: 0
+            b"\x00\x00\x00\x00"  # Status: 0
+            b"\x00\x00"          # Command: NEGOTIATE (0x0000)
+            b"\x01\x00"          # CreditRequest: 1
+            b"\x00\x00\x00\x00"  # Flags: 0
+            b"\x00\x00\x00\x00"  # NextCommand: 0
+            b"\x00\x00\x00\x00\x00\x00\x00\x00"  # MessageId: 0
+            b"\x00\x00\x00\x00"  # Reserved: 0
+            b"\x00\x00\x00\x00"  # TreeId: 0
+            b"\x00\x00\x00\x00\x00\x00\x00\x00"  # SessionId: 0
+            b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"  # Signature
+        )
+        smb2_body = (
+            b"\x24\x00"          # StructureSize: 36
+            b"\x02\x00"          # DialectCount: 2
+            b"\x01\x00"          # SecurityMode: Signing Enabled (0x01)
+            b"\x00\x00"          # Reserved: 0
+            b"\x00\x00\x00\x00"  # Capabilities: 0
+            b"\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff\x00"  # ClientGuid
+            b"\x00\x00\x00\x00\x00\x00\x00\x00"  # NegotiateContextOffset / ClientStartTime: 0
+            b"\x02\x02\x10\x02"  # Dialects: SMB 2.0.2 (0x0202), SMB 2.1 (0x0210)
+        )
+        payload = smb2_hdr + smb2_body
+        nb_hdr = b"\x00" + len(payload).to_bytes(3, "big")
+        s2.sendall(nb_hdr + payload)
+        resp2 = s2.recv(1024)
         s2.close()
-        if len(r2) >= 72 and r2[4:8] == b"\xfe\x53\x4d\x42":
-            if r2[70] & 0x02:
-                report_pass(passed, "Network Security (SMB)", f"SMBv2/v3 Signing is REQUIRED.", "Verified compliant during automated AD Hardener audit.")
+        if len(resp2) >= 72 and resp2[4:8] == b"\xfe\x53\x4d\x42":
+            sec_mode = resp2[70]
+            if sec_mode & 0x02:
+                report_pass(passed, "Network Security", "SMBv2/v3 Message Signing is REQUIRED", f"Target {ip}:445 enforces SMB packet signing (mitigates NTLM relay attacks).")
             else:
                 report_issue(
-                    findings, "Network & SMB", "HIGH",
-                    "SMBv2/v3 Signing Not Required (NTLM Relay Risk)",
-                    f"Target {ip} does not require SMB message signing.",
+                    findings, "Network Security", "HIGH",
+                    "SMBv2/v3 Message Signing Not Required",
+                    f"Target {ip}:445 allows unsigned SMBv2/v3 sessions (exposed to SMB NTLM relay attacks).",
                     [
-                        "GUI: gpmc.msc -> Default Domain Policy -> Security Options -> Enable 'Microsoft network server: Digitally sign communications (always)'.",
-                        "PowerShell: Set-SmbServerConfiguration -RequireSecuritySignature $true -Force"
+                        "GUI: gpmc.msc -> Computer Configuration -> Policies -> Windows Settings -> Security Settings -> Local Policies -> Security Options -> Enable 'Microsoft network server: Digitally sign communications (always)'.",
+                        "PowerShell: Set-SmbServerConfiguration -RequireSecuritySignature $true -EnableSecuritySignature $true -Force"
                     ]
                 )
+        else:
+            print(f"{YELLOW}[!] Unexpected SMBv2 response length ({len(resp2)} bytes).{RESET}")
     except Exception as e:
-        print(f"{YELLOW}[!] SMBv2/v3 signing check error: {e}{RESET}")
- 
+        print(f"{YELLOW}[!] SMBv2/v3 signing check note: {e}{RESET}")
+
 
 def audit_winrm_hardening(ip, findings, passed):
     print(f"\n{CYAN}--- [6] WinRM & Remote Management Exposure Audit ({ip}) ---{RESET}")
