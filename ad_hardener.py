@@ -103,7 +103,7 @@ def audit_core_policies(conn, base_dn, cfg, findings):
             ]
         )
     else:
-        print(f"{GREEN}[OK] Connected securely via LDAPS (Port 636).{RESET}")
+        report_pass(passed, "Account & Kerberos Policy", f"Connected securely via LDAPS (Port 636).", "Verified compliant during automated AD Hardener audit.")
 
     conn.search(base_dn, "(objectClass=domainDNS)", attributes=["minPwdLength", "lockoutThreshold"])
     if conn.entries:
@@ -121,7 +121,7 @@ def audit_core_policies(conn, base_dn, cfg, findings):
                 ]
             )
         else:
-            print(f"{GREEN}[OK] Minimum password length is {mp} characters.{RESET}")
+            report_pass(passed, "Account & Kerberos Policy", f"Minimum password length is {mp} characters.", "Verified compliant during automated AD Hardener audit.")
 
         if lo == 0 or lo > 10:
             report_issue(
@@ -134,7 +134,7 @@ def audit_core_policies(conn, base_dn, cfg, findings):
                 ]
             )
         else:
-            print(f"{GREEN}[OK] Account lockout threshold is {lo} attempts.{RESET}")
+            report_pass(passed, "Account & Kerberos Policy", f"Account lockout threshold is {lo} attempts.", "Verified compliant during automated AD Hardener audit.")
 
     conn.search(base_dn, "(&(objectCategory=person)(objectClass=user)(userAccountControl:1.2.840.113556.1.4.803:=65536))", attributes=["sAMAccountName"])
     if conn.entries:
@@ -162,7 +162,7 @@ def audit_core_policies(conn, base_dn, cfg, findings):
             ]
         )
     else:
-        print(f"{GREEN}[OK] All accounts require Kerberos pre-authentication.{RESET}")
+        report_pass(passed, "Account & Kerberos Policy", f"All accounts require Kerberos pre-authentication.", "Verified compliant during automated AD Hardener audit.")
 
 def audit_privileged_groups(conn, base_dn, findings):
     print(f"\n{CYAN}--- [2] Privileged Group Membership Audit (Tier-0) ---{RESET}")
@@ -195,7 +195,7 @@ def audit_privileged_groups(conn, base_dn, findings):
          )
 
         else:
-            print(f"{GREEN}[OK] '{grp}' has {len(m)} member(s): {', '.join(m)}{RESET}")
+            report_pass(passed, "Privileged Access", f"'{grp}' has {len(m)} member(s): {', '.join(m)}", "Verified compliant during automated AD Hardener audit.")
 
 def parse_ad_ts(val):
     if not val:
@@ -234,7 +234,7 @@ def audit_stale_accounts(conn, base_dn, findings, days=90):
             ]
         )
     else:
-        print(f"{GREEN}[OK] No stale user accounts (>{days} days).{RESET}")
+        report_pass(passed, "Account Hygiene", f"No stale user accounts (>{days} days).", "Verified compliant during automated AD Hardener audit.")
 
     if never:
         report_issue(
@@ -268,9 +268,9 @@ def check_smb_hardening(ip, findings):
                 ]
             )
         else:
-            print(f"{GREEN}[OK] Legacy SMBv1 is DISABLED.{RESET}")
+            report_pass(passed, "Network Security (SMB)", f"Legacy SMBv1 is DISABLED.", "Verified compliant during automated AD Hardener audit.")
     except ConnectionResetError:
-        print(f"{GREEN}[OK] Legacy SMBv1 is DISABLED (rejected by server).{RESET}")
+        report_pass(passed, "Network Security (SMB)", f"Legacy SMBv1 is DISABLED (rejected by server).", "Verified compliant during automated AD Hardener audit.")
     except Exception as e:
         print(f"{YELLOW}[!] SMBv1 probe error: {e}{RESET}")
 
@@ -282,7 +282,7 @@ def check_smb_hardening(ip, findings):
         s2.close()
         if len(r2) >= 72 and r2[4:8] == b"\xfe\x53\x4d\x42":
             if r2[70] & 0x02:
-                print(f"{GREEN}[OK] SMBv2/v3 Signing is REQUIRED.{RESET}")
+                report_pass(passed, "Network Security (SMB)", f"SMBv2/v3 Signing is REQUIRED.", "Verified compliant during automated AD Hardener audit.")
             else:
                 report_issue(
                     findings, "Network & SMB", "HIGH",
@@ -317,7 +317,7 @@ def audit_winrm_hardening(ip, findings):
                 print(f"{YELLOW}[INFO] Encrypted WinRM HTTPS (Port {port}) is reachable on {ip}.{RESET}")
                 print("   -> Hardening Tip: Restrict Port 5986 via Windows Firewall to Tier-0 Jump Hosts only.")
         except Exception:
-            print(f"{GREEN}[OK] WinRM {proto} Port {port} is closed or filtered.{RESET}")
+            report_pass(passed, "Remote Management (WinRM)", f"WinRM {proto} Port {port} is closed or filtered.", "Verified compliant during automated AD Hardener audit.")
 
 def audit_tier0_protections(conn, base_dn, findings):
     print(f"\n{CYAN}--- [7] Tier-0 Protected Users & AdminSDHolder Hygiene ---{RESET}")
@@ -345,7 +345,7 @@ def audit_tier0_protections(conn, base_dn, findings):
                 ]
             )
         else:
-            print(f"{GREEN}[OK] All secondary Domain Admins are hardened inside 'Protected Users'.{RESET}")
+            report_pass(passed, "Tier-0 Hygiene", f"All secondary Domain Admins are hardened inside 'Protected Users'.", "Verified compliant during automated AD Hardener audit.")
 
 
 def audit_linux_realm_integration(cfg, findings):
@@ -396,10 +396,10 @@ def audit_dns_axfr(cfg, findings):
         res = subprocess.run(["dig", "+time=4", "+tries=1", "axfr", f"@{cfg['ip']}", cfg["domain"]], capture_output=True, text=True, timeout=8)
         out = res.stdout
     except subprocess.TimeoutExpired:
-        print(f"{GREEN}[OK] Unauthenticated DNS Zone Transfer (AXFR) timed out / filtered on {cfg['ip']}.{RESET}")
+        report_pass(passed, "DNS Security", f"Unauthenticated DNS Zone Transfer (AXFR) timed out / filtered on {cfg['ip']}.", "Verified compliant during automated AD Hardener audit.")
         return
     if "Transfer failed" in out or "connection timed out" in out or "REFUSED" in out or "NOTAUTH" in out or "SOA" not in out:
-        print(f"{GREEN}[OK] Unauthenticated DNS Zone Transfer (AXFR) is BLOCKED on {cfg['ip']}.{RESET}")
+        report_pass(passed, "DNS Security", f"Unauthenticated DNS Zone Transfer (AXFR) is BLOCKED on {cfg['ip']}.", "Verified compliant during automated AD Hardener audit.")
     else:
         records = [l for l in out.splitlines() if l and not l.startswith(";")]
         report_issue(
@@ -431,7 +431,7 @@ def audit_kerberoast_and_quota(conn, base_dn, findings):
             ]
         )
     else:
-        print(f"{GREEN}[OK] No enabled standard user accounts with SPNs (Kerberoasting surface minimized).{RESET}")
+        report_pass(passed, "Kerberos & Domain Hygiene", f"No enabled standard user accounts with SPNs (Kerberoasting surface minimized).", "Verified compliant during automated AD Hardener audit.")
 
     conn.search(base_dn, "(objectClass=domainDNS)", attributes=["ms-DS-MachineAccountQuota"])
     if conn.entries and conn.entries[0]["ms-DS-MachineAccountQuota"]:
@@ -447,7 +447,7 @@ def audit_kerberoast_and_quota(conn, base_dn, findings):
                 ]
             )
         else:
-            print(f"{GREEN}[OK] ms-DS-MachineAccountQuota is hardened to 0.{RESET}")
+            report_pass(passed, "Kerberos & Domain Hygiene", f"ms-DS-MachineAccountQuota is hardened to 0.", "Verified compliant during automated AD Hardener audit.")
 
 
 def audit_laps_deployment(conn, base_dn, findings):
@@ -495,7 +495,7 @@ def audit_laps_deployment(conn, base_dn, findings):
             ]
         )
     else:
-        print(f"{GREEN}[OK] All {len(conn.entries)} domain member computers are protected by LAPS.{RESET}")
+        report_pass(passed, "Endpoint Hardening (LAPS)", f"All {len(conn.entries)} domain member computers are protected by LAPS.", "Verified compliant during automated AD Hardener audit.")
 
 def audit_adcs_esc1(conn, base_dn, findings):
     print(f"\n{CYAN}--- AD CS Certificate Template (ESC1) Exposure Audit ---{RESET}")
@@ -507,11 +507,11 @@ def audit_adcs_esc1(conn, base_dn, findings):
             attributes=["cn", "msPKI-Certificate-Name-Flag", "pKIExtendedKeyUsage"]
         )
     except Exception:
-        print(f"{GREEN}[OK] Active Directory Certificate Services (AD CS) configuration container not present.{RESET}")
+        report_pass(passed, "AD CS Security", f"Active Directory Certificate Services (AD CS) configuration container not present.", "Verified compliant during automated AD Hardener audit.")
         return
 
     if not conn.entries:
-        print(f"{GREEN}[OK] No AD CS certificate templates found.{RESET}")
+        report_pass(passed, "AD CS Security", f"No AD CS certificate templates found.", "Verified compliant during automated AD Hardener audit.")
         return
 
     # Flag 0x1 = CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT; Client Auth EKU = 1.3.6.1.5.5.7.3.2
@@ -535,7 +535,7 @@ def audit_adcs_esc1(conn, base_dn, findings):
             ]
         )
     else:
-        print(f"{GREEN}[OK] No ESC1 (Enrollee Supplies Subject + Client Auth) certificate templates detected.{RESET}")
+        report_pass(passed, "AD CS Security", f"No ESC1 (Enrollee Supplies Subject + Client Auth) certificate templates detected.", "Verified compliant during automated AD Hardener audit.")
 
 def export_reports(cfg, findings, passed=None):
     if passed is None:
