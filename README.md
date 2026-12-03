@@ -1,11 +1,11 @@
-# AD Hardener v2.0.0
+# AD Hardener v2.1.0
 **Code by Taidor Lam**
 
-An enterprise Active Directory defensive auditing, OSINT reconnaissance, and hardening suite for Linux and Windows CLI, featuring 13 interactive audit modules (`[0]` through `[13]`), a two-table HTML/JSON executive compliance scorecard, and automated PowerShell (`.ps1`) remediation script generation.
+An enterprise Active Directory defensive auditing, OSINT reconnaissance, and hardening suite for Linux and Windows CLI, featuring 15 interactive audit modules (`[0]` through `[15]`), a two-table HTML/JSON executive compliance scorecard, and automated PowerShell (`.ps1`) remediation script generation.
 
 ---
 
-## Features & Audit Modules (`[0]` – `[13]`)
+## Features & Audit Modules (`[0]` – `[15]`)
 
 | Option | Module Name | Defensive Checks & Hardening Coverage |
 | :---: | :--- | :--- |
@@ -17,19 +17,21 @@ An enterprise Active Directory defensive auditing, OSINT reconnaissance, and har
 | **`[5]`** | **GPO Enforcement, SYSVOL & Anonymous LDAP Bind Audit** | Tests anonymous LDAP null-bind enumeration on TCP `389`, inventories domain Group Policy Objects (GPOs), and flags orphaned disabled GPOs. |
 | **`[6]`** | **Audit WinRM & Remote Management Exposure** | Scans WinRM HTTP (`5985`) cleartext exposure and WinRM HTTPS (`5986`) availability with GPO and firewall remediation guidance. |
 | **`[7]`** | **Audit Protected Users & Tier-0 Hygiene** | Verifies secondary Domain Admins are hardened inside the `Protected Users` security group to block NTLM/RC4 and credential caching. |
-| **`[8]`** | **Linux AD Join & PAM Hardening (`realm` / `pam-auth`)** | Integrates Linux endpoints into Active Directory via `realmd`/`sssd`/`adcli`, enforces `pam-auth-update` (`mkhomedir`), and restricts logins via `realm permit`. |
+| **`[8]`** | **Cross-Platform AD Domain Join (Windows PC / macOS / Linux)** | Auto-detects host OS and joins **Windows PCs** (`Add-Computer`), **macOS** (`dsconfigad`), or **Linux** (`realm join` / `pam-auth-update`) to Active Directory. |
 | **`[9]`** | **Audit DNS Zone Transfer (`dig axfr`)** | Tests whether the Domain Controller DNS service allows unauthenticated zone transfers (`AXFR`) with `dnsmgmt.msc` and `Set-DnsServerPrimaryZone` fixes. |
 | **`[10]`** | **Audit Kerberoasting SPNs & MachineAccountQuota** | Detects enabled standard user accounts with Service Principal Names (`SPNs`) and checks `ms-DS-MachineAccountQuota` (`0` recommended). |
 | **`[11]`** | **Audit LAPS Deployment Coverage** | Inspects the Active Directory schema and member computer objects for Windows LAPS (`msLAPS-PasswordExpirationTime`) and Legacy LAPS coverage. |
 | **`[12]`** | **Audit AD CS Certificate Templates (ESC1)** | Audits `pKICertificateTemplate` objects in the Configuration partition for ESC1 (`Enrollee Supplies Subject` + `Client Authentication`) exposure. |
-| **`[13]`** | **Full Audit + Export HTML/JSON/PS1 Report** | Runs all automated enterprise modules and exports a **two-table HTML compliance scorecard** (Flagged Security Risks + Passed Compliance Controls), JSON data, and a `.ps1` remediation script. |
+| **`[13]`** | **Endpoint OS, Drive, Hardware & Software Health (Win/Mac/Linux)** | Audits disk space, SMART health, BitLocker/FileVault encryption, Windows Defender/Gatekeeper, kernel `dmesg` errors, and `dpkg` package integrity. |
+| **`[14]`** | **Local Network Analytics & Misconfiguration Audit (Win/Mac/Linux)** | Checks DC reachability, local AD DNS resolution, LLMNR poisoning exposure, IP forwarding, and socket exposure with step-by-step fixes. |
+| **`[15]`** | **Full Audit + Export HTML/JSON/PS1 Report** | Runs all automated enterprise modules and exports a **two-table HTML compliance scorecard** (Flagged Security Risks + Passed Compliance Controls), JSON data, and a `.ps1` remediation script. |
 
 ---
 
 ## Quick Start
 
 ### Option A: Download Standalone Releases (Linux & Windows)
-Download the precompiled `v2.0.0` executables from the [GitHub Releases](https://github.com) page:
+Download the precompiled `v2.1.0` executables from the [GitHub Releases](https://github.com) page:
 ```bash
 wget https://github.com
 wget https://github.com.sha256
