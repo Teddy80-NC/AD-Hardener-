@@ -828,5 +828,11 @@ def main():
                         audit_dns_axfr(cfg, findings, passed)
                         audit_local_os_health(cfg, findings, passed)
                         audit_local_network_analytics(cfg, findings, passed)
-                        export_reports(cfg, findings, passed)
-                
+                    print(f"{RED}[!] Error: {e}{RESET}")
+            input("\nPress Enter to return to menu...")
+        else:
+            print(f"{RED}[!] Invalid option.{RESET}")
+            time.sleep(1)
+
+if __name__ == "__main__":
+    main()
