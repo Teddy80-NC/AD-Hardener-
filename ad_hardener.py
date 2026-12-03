@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-import os, sys, time, ssl, json, socket, shutil, getpass, subprocess
+import os
+import platform, sys, time, ssl, json, socket, shutil, getpass, subprocess
 from datetime import datetime, timezone, timedelta
 from ldap3 import Server, Connection, ALL, Tls
 
@@ -777,7 +778,7 @@ def main():
     while True:
         print_banner(animate=(cfg is None))
         print(f"{GREEN}  Target: {cfg['user']}@{cfg['domain']} ({cfg['ip']}){RESET}\n" if cfg else f"{YELLOW}  Target: Not Configured (Select [0] first){RESET}\n")
-        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} GPO Enforcement, SYSVOL & Anonymous LDAP Bind Audit\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {CYAN}[8]{WHITE} Linux AD Join & PAM Hardening (realm / pam-auth)\n  {CYAN}[9]{WHITE} Audit DNS Zone Transfer (dig axfr)\n  {CYAN}[10]{WHITE} Audit Kerberoasting SPNs & MachineAccountQuota\n  {CYAN}[11]{WHITE} Audit LAPS Deployment Coverage\n  {CYAN}[12]{WHITE} Audit AD CS Certificate Templates (ESC1)\n  {CYAN}[13]{WHITE} Endpoint OS, Drive, Hardware & Software Health (Win/Mac/Linux)\n  {CYAN}[14]{WHITE} Local Network Analytics & Misconfiguration Audit (Win/Mac/Linux)\n  {GREEN}[15]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {RED}[99]{WHITE} Exit\n")
+        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} GPO Enforcement, SYSVOL & Anonymous LDAP Bind Audit\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {CYAN}[8]{WHITE} Cross-Platform AD Domain Join (Windows PC / macOS / Linux)\n  {CYAN}[9]{WHITE} Audit DNS Zone Transfer (dig axfr)\n  {CYAN}[10]{WHITE} Audit Kerberoasting SPNs & MachineAccountQuota\n  {CYAN}[11]{WHITE} Audit LAPS Deployment Coverage\n  {CYAN}[12]{WHITE} Audit AD CS Certificate Templates (ESC1)\n  {CYAN}[13]{WHITE} Endpoint OS, Drive, Hardware & Software Health (Win/Mac/Linux)\n  {CYAN}[14]{WHITE} Local Network Analytics & Misconfiguration Audit (Win/Mac/Linux)\n  {GREEN}[15]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {RED}[99]{WHITE} Exit\n")
         ch = input(f"{CYAN}ad-hardener > {RESET}").strip()
         if ch == "99":
             sys.exit(0)
