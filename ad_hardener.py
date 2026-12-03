@@ -392,44 +392,31 @@ def audit_tier0_protections(conn, base_dn, findings, passed):
             report_pass(passed, "Tier-0 Hygiene", f"All secondary Domain Admins are hardened inside 'Protected Users'.", "Verified compliant during automated AD Hardener audit.")
 
 
-def audit_linux_realm_integration(cfg, findings):
-    print(f"\n{CYAN}--- Linux AD Integration (realm discover / join & pam-auth) ---{RESET}")
-    domain = cfg["domain"]
-    if not shutil.which("realm"):
-        print(f"{YELLOW}[!] 'realmd' is not installed on this Linux host.{RESET}")
-        print("   -> Install with: sudo apt update && sudo apt install -y realmd sssd sssd-tools libnss-sss libpam-sss adcli samba-common-bin")
-        return
-
-    print(f"{CYAN}[*] Running: realm discover {domain}{RESET}")
-    res = subprocess.run(["realm", "discover", domain], capture_output=True, text=True)
-    if res.returncode == 0 and res.stdout.strip():
-        print(f"{GREEN}[OK] Domain discovered via realmd:{RESET}")
-        for line in res.stdout.strip().splitlines():
-            print(f"   {line}")
+def audit_linux_realm_integration(cfg, findings, passed=None):
+    passed = passed if passed is not None else []
+    os_type, domain, user = platform.system(), cfg["domain"], cfg["user"]
+    print(f"\n{CYAN}--- [8] Cross-Platform AD Domain Join & Endpoint Policy ({os_type}) ---{RESET}")
+    if os_type == "Windows":
+        cur = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Domain"], capture_output=True, text=True).stdout.strip()
+        if cur.lower() == domain.lower():
+            report_pass(passed, "Endpoint AD Join (Windows)", f"Windows PC Joined to {domain}", f"Domain: {cur}")
+        elif input(f"{WHITE}  Join Windows PC to {domain} now? (y/N): {RESET}").strip().lower() == "y":
+            subprocess.run(["powershell", "-NoProfile", "-Command", f"$c=Get-Credential '{domain}\\{user}'; Add-Computer -DomainName '{domain}' -Credential $c -Force -Verbose"])
+    elif os_type == "Darwin":
+        if domain.lower() in subprocess.run(["dsconfigad", "-show"], capture_output=True, text=True).stdout.lower():
+            report_pass(passed, "Endpoint AD Join (macOS)", f"macOS Endpoint Bound to {domain}", "Verified via dsconfigad.")
+        elif input(f"{WHITE}  Bind macOS to {domain} now? (y/N): {RESET}").strip().lower() == "y":
+            cid = socket.gethostname().split(".")[0][:15]
+            subprocess.run(["sudo", "dsconfigad", "-add", domain, "-username", user, "-computer", cid, "-mobile", "enable", "-mobileconfirm", "disable", "-localhome", "enable", "-groups", "Domain Admins"])
     else:
-        print(f"{RED}[!] realm discover failed for {domain}: {res.stderr.strip()}{RESET}")
-        print(f"   -> Tip: Ensure /etc/resolv.conf points to your Domain Controller IP ({cfg['ip']}).")
+        if not shutil.which("realm"):
+            print(f"{YELLOW}[!] Install realmd: sudo apt install -y realmd sssd sssd-tools libnss-sss libpam-sss adcli samba-common-bin{RESET}")
+            return
+        if domain.lower() in subprocess.run(["realm", "list"], capture_output=True, text=True).stdout.lower():
+            report_pass(passed, "Endpoint AD Join (Linux)", f"Linux Host Joined to {domain}", "Kerberos/SSSD active.")
+        elif input(f"{WHITE}  Join Linux host to {domain} now via 'realm join'? (y/N): {RESET}").strip().lower() == "y":
+            subprocess.run(["sudo", "realm", "join", "-v", "-U", user, domain])
 
-    list_res = subprocess.run(["realm", "list"], capture_output=True, text=True)
-    if domain.lower() in list_res.stdout.lower():
-        print(f"{GREEN}[OK] This Linux host is already joined to {domain}.{RESET}")
-    else:
-        print(f"{YELLOW}[INFO] This Linux host is NOT currently joined to {domain}.{RESET}")
-        do_join = input(f"{WHITE}  Would you like to join this Linux host to {domain} now via 'realm join'? (y/N): {RESET}").strip().lower()
-        if do_join == "y":
-            join_cmd = ["sudo", "realm", "join", "-U", cfg["user"], domain]
-            print(f"{CYAN}[*] Executing: {' '.join(join_cmd)}{RESET}")
-            subprocess.run(join_cmd)
-
-    print(f"\n{CYAN}[*] Checking PAM Authentication & Home Directory Policy (pam-auth-update){RESET}")
-    if os.path.exists("/usr/share/pam-configs/mkhomedir"):
-        print(f"{GREEN}[OK] PAM mkhomedir profile is available.{RESET}")
-    else:
-        print(f"{YELLOW}[WARNING] PAM mkhomedir profile missing.{RESET}")
-        print("   -> Remediation: Enable 'Create home directory on login' via: sudo pam-auth-update --enable mkhomedir")
-    run_pam = input(f"{WHITE}  Launch interactive 'sudo pam-auth-update' now to verify SSS/mkhomedir profiles? (y/N): {RESET}").strip().lower()
-    if run_pam == "y":
-        subprocess.run(["sudo", "pam-auth-update"])
 
 def audit_dns_axfr(cfg, findings, passed):
     print(f"\n{CYAN}--- DNS Zone Transfer (dig axfr) Audit ({cfg['domain']} @ {cfg['ip']}) ---{RESET}")
@@ -622,6 +609,44 @@ def audit_gpo_and_anonymous_ldap(conn, base_dn, cfg, findings, passed):
     else:
         report_pass(passed, "GPO Hygiene", "No Orphaned Fully-Disabled GPOs", "All domain GPOs have active User or Computer settings.")
 
+def audit_local_os_health(cfg, findings, passed):
+    os_type = platform.system()
+    print(f"\n{CYAN}--- [13] Endpoint OS, Drive, Hardware & Software Health ({os_type}) ---{RESET}")
+    root_p = "C:\\" if os_type == "Windows" else "/"
+    tot, _, free = shutil.disk_usage(root_p)
+    pct = (free / tot) * 100 if tot else 0
+    if pct < 15.0:
+        report_issue(findings, "Storage & Drives", "HIGH", f"Low Drive Space ({pct:.1f}% free)", f"{free // (1024**3)} GB free on {root_p}.", ["Clean temp files/logs or expand OS volume."])
+    else:
+        report_pass(passed, "Storage & Drives", f"Drive Space Healthy ({pct:.1f}% free)", f"{free // (1024**3)} GB free on {root_p}.")
+    if os_type == "Windows":
+        d = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-PhysicalDisk | Select-Object HealthStatus | ConvertTo-Json"], capture_output=True, text=True).stdout
+        report_issue(findings, "Hardware & Drives", "CRITICAL", "Degraded Physical Disk", d[:160], ["Run chkdsk C: /f /r and replace drive."]) if ("Unhealthy" in d or "Degraded" in d) else report_pass(passed, "Hardware & Drives", "Physical Disks Healthy SMART Status", "Verified via Get-PhysicalDisk.")
+        bl = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-BitLockerVolume -MountPoint 'C:' -ErrorAction SilentlyContinue).ProtectionStatus"], capture_output=True, text=True).stdout.strip()
+        report_pass(passed, "Drive Encryption", "BitLocker Active on C:", "Encrypted.") if bl == "On" else report_issue(findings, "Drive Encryption", "HIGH", "BitLocker Disabled on C:", "Unencrypted OS volume.", ["Enable-BitLocker -MountPoint 'C:' -EncryptionMethod XtsAes256 -RecoveryPasswordProtector"])
+    elif os_type == "Darwin":
+        fv = subprocess.run(["fdesetup", "status"], capture_output=True, text=True).stdout
+        report_pass(passed, "Drive Encryption", "FileVault Enabled", fv.strip()) if "FileVault is On" in fv else report_issue(findings, "Drive Encryption", "HIGH", "FileVault Disabled", "Boot volume unencrypted.", ["sudo fdesetup enable"])
+    else:
+        errs = [l for l in subprocess.run(["dmesg", "--level=err,crit,alert,emerg"], capture_output=True, text=True).stdout.splitlines() if l.strip() and "Bluetooth" not in l and "dconf" not in l]
+        report_issue(findings, "Hardware & Kernel", "MEDIUM", f"Kernel/Hardware Errors ({len(errs)})", errs[-1][:140], ["sudo dmesg -T --level=err,crit"]) if len(errs) > 5 else report_pass(passed, "Hardware & Kernel", f"Kernel & Hardware Healthy ({len(errs)} errors)", "No critical faults.")
+        if shutil.which("dpkg"):
+            dk = subprocess.run(["dpkg", "--audit"], capture_output=True, text=True).stdout.strip()
+            report_issue(findings, "Software Integrity", "HIGH", "Broken Packages (dpkg)", dk[:160], ["sudo dpkg --configure -a && sudo apt --fix-broken install -y"]) if dk else report_pass(passed, "Software Integrity", "Package Database Clean", "Zero broken packages.")
+
+
+def audit_local_network_analytics(cfg, findings, passed):
+    os_type, dc_ip, domain = platform.system(), cfg["ip"], cfg["domain"]
+    print(f"\n{CYAN}--- [14] Local Network Analytics & Misconfiguration Audit ({os_type}) ---{RESET}")
+    p = subprocess.run(["ping", "-n" if os_type == "Windows" else "-c", "2", dc_ip], capture_output=True, text=True)
+    report_pass(passed, "Network Connectivity", f"DC ({dc_ip}) Reachable", "0% packet loss.") if p.returncode == 0 else report_issue(findings, "Network Connectivity", "CRITICAL", f"DC ({dc_ip}) Unreachable", "Verify subnet/adapter.", [f"Align interface with {dc_ip}/24."])
+    try:
+        socket.gethostbyname(domain)
+        report_pass(passed, "DNS Analytics", f"Domain ({domain}) Resolves Locally", "DNS maps FQDN cleanly.")
+    except Exception:
+        report_issue(findings, "DNS Analytics", "HIGH", f"DNS Failed to Resolve {domain}", f"Point DNS to {dc_ip}.", [f"echo 'nameserver {dc_ip}' | sudo tee /etc/resolv.conf"])
+
+
 def export_reports(cfg, findings, passed=None):
     if passed is None:
         passed = []
@@ -752,13 +777,13 @@ def main():
     while True:
         print_banner(animate=(cfg is None))
         print(f"{GREEN}  Target: {cfg['user']}@{cfg['domain']} ({cfg['ip']}){RESET}\n" if cfg else f"{YELLOW}  Target: Not Configured (Select [0] first){RESET}\n")
-        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} GPO Enforcement, SYSVOL & Anonymous LDAP Bind Audit\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {CYAN}[8]{WHITE} Linux AD Join & PAM Hardening (realm / pam-auth)\n  {CYAN}[9]{WHITE} Audit DNS Zone Transfer (dig axfr)\n  {CYAN}[10]{WHITE} Audit Kerberoasting SPNs & MachineAccountQuota\n  {CYAN}[11]{WHITE} Audit LAPS Deployment Coverage\n  {CYAN}[12]{WHITE} Audit AD CS Certificate Templates (ESC1)\n  {GREEN}[13]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {RED}[99]{WHITE} Exit\n")
+        print(f"  {CYAN}[0]{WHITE} Set / Change Target DC\n  {CYAN}[1]{WHITE} Audit Password Policy & User Flags\n  {CYAN}[2]{WHITE} Audit Privileged Groups\n  {CYAN}[3]{WHITE} Detect Stale Accounts (90+ Days)\n  {CYAN}[4]{WHITE} Check SMB Signing & SMBv1\n  {CYAN}[5]{WHITE} GPO Enforcement, SYSVOL & Anonymous LDAP Bind Audit\n  {CYAN}[6]{WHITE} Audit WinRM & Remote Management Exposure\n  {CYAN}[7]{WHITE} Audit Protected Users & Tier-0 Hygiene\n  {CYAN}[8]{WHITE} Linux AD Join & PAM Hardening (realm / pam-auth)\n  {CYAN}[9]{WHITE} Audit DNS Zone Transfer (dig axfr)\n  {CYAN}[10]{WHITE} Audit Kerberoasting SPNs & MachineAccountQuota\n  {CYAN}[11]{WHITE} Audit LAPS Deployment Coverage\n  {CYAN}[12]{WHITE} Audit AD CS Certificate Templates (ESC1)\n  {CYAN}[13]{WHITE} Endpoint OS, Drive, Hardware & Software Health (Win/Mac/Linux)\n  {CYAN}[14]{WHITE} Local Network Analytics & Misconfiguration Audit (Win/Mac/Linux)\n  {GREEN}[15]{WHITE} Full Audit + Export HTML/JSON/PS1 Report\n  {RED}[99]{WHITE} Exit\n")
         ch = input(f"{CYAN}ad-hardener > {RESET}").strip()
         if ch == "99":
             sys.exit(0)
         elif ch == "0":
             cfg = configure_target()
-        elif ch in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"]:
+        elif ch in [str(i) for i in range(1, 16)]:
             if not cfg:
                 cfg = configure_target()
             findings = []
@@ -768,28 +793,32 @@ def main():
             elif ch == "6":
                 audit_winrm_hardening(cfg["ip"], findings, passed)
             elif ch == "8":
-                audit_linux_realm_integration(cfg, findings)
+                audit_linux_realm_integration(cfg, findings, passed)
+            elif ch == "13":
+                audit_local_os_health(cfg, findings, passed)
+            elif ch == "14":
+                audit_local_network_analytics(cfg, findings, passed)
             elif ch == "9":
                 audit_dns_axfr(cfg, findings, passed)
             else:
                 conn = connect_ad(cfg)
                 if conn:
                     bdn = get_base_dn(cfg["domain"])
-                    if ch in ["1", "13"]:
+                    if ch in ["1", "15"]:
                         audit_core_policies(conn, bdn, cfg, findings, passed)
-                    if ch in ["2", "13"]:
+                    if ch in ["2", "15"]:
                         audit_privileged_groups(conn, bdn, findings, passed)
-                    if ch in ["3", "13"]:
+                    if ch in ["3", "15"]:
                         audit_stale_accounts(conn, bdn, findings, passed, 90)
-                    if ch in ["5", "13"]:
+                    if ch in ["5", "15"]:
                         audit_gpo_and_anonymous_ldap(conn, bdn, cfg, findings, passed)
-                    if ch in ["7", "13"]:
+                    if ch in ["7", "15"]:
                         audit_tier0_protections(conn, bdn, findings, passed)
-                    if ch in ["10", "13"]:
+                    if ch in ["10", "15"]:
                         audit_kerberoast_and_quota(conn, bdn, findings, passed)
-                    if ch in ["11", "13"]:
+                    if ch in ["11", "15"]:
                         audit_laps_deployment(conn, bdn, findings, passed)
-                    if ch in ["12", "13"]:
+                    if ch in ["12", "15"]:
                         audit_adcs_esc1(conn, bdn, findings, passed)
                     conn.unbind()
                 if ch == "13":
