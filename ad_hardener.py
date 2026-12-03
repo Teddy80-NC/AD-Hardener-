@@ -801,38 +801,42 @@ def main():
             elif ch == "9":
                 audit_dns_axfr(cfg, findings, passed)
             else:
-                conn = connect_ad(cfg)
-                if conn:
-                    bdn = get_base_dn(cfg["domain"])
-                    if ch in ["1", "15"]:
-                        audit_core_policies(conn, bdn, cfg, findings, passed)
-                    if ch in ["2", "15"]:
-                        audit_privileged_groups(conn, bdn, findings, passed)
-                    if ch in ["3", "15"]:
-                        audit_stale_accounts(conn, bdn, findings, passed, 90)
-                    if ch in ["5", "15"]:
-                        audit_gpo_and_anonymous_ldap(conn, bdn, cfg, findings, passed)
-                    if ch in ["7", "15"]:
-                        audit_tier0_protections(conn, bdn, findings, passed)
-                    if ch in ["10", "15"]:
-                        audit_kerberoast_and_quota(conn, bdn, findings, passed)
-                    if ch in ["11", "15"]:
-                        audit_laps_deployment(conn, bdn, findings, passed)
-                    if ch in ["12", "15"]:
-                        audit_adcs_esc1(conn, bdn, findings, passed)
-                    conn.unbind()
+                try:
+                    conn = connect_ad(cfg)
+                    if conn:
+                        bdn = get_base_dn(cfg["domain"])
+                        if ch in ["1", "15"]:
+                            audit_core_policies(conn, bdn, cfg, findings, passed)
+                        if ch in ["2", "15"]:
+                            audit_privileged_groups(conn, bdn, findings, passed)
+                        if ch in ["3", "15"]:
+                            audit_stale_accounts(conn, bdn, findings, passed, 90)
+                        if ch in ["5", "15"]:
+                            audit_gpo_and_anonymous_ldap(conn, bdn, cfg, findings, passed)
+                        if ch in ["7", "15"]:
+                            audit_tier0_protections(conn, bdn, findings, passed)
+                        if ch in ["10", "15"]:
+                            audit_kerberoast_and_quota(conn, bdn, findings, passed)
+                        if ch in ["11", "15"]:
+                            audit_laps_deployment(conn, bdn, findings, passed)
+                        if ch in ["12", "15"]:
+                            audit_adcs_esc1(conn, bdn, findings, passed)
+                        conn.unbind()
 
-                    if ch == "15":
-                        check_smb_hardening(cfg["ip"], findings, passed)
-                        audit_winrm_hardening(cfg["ip"], findings, passed)
-                        audit_dns_axfr(cfg, findings, passed)
-                        audit_local_os_health(cfg, findings, passed)
-                        audit_local_network_analytics(cfg, findings, passed)
+                        if ch == "15":
+                            check_smb_hardening(cfg["ip"], findings, passed)
+                            audit_winrm_hardening(cfg["ip"], findings, passed)
+                            audit_dns_axfr(cfg, findings, passed)
+                            audit_local_os_health(cfg, findings, passed)
+                            audit_local_network_analytics(cfg, findings, passed)
+                            export_reports(cfg, findings, passed)
+                except Exception as e:
                     print(f"{RED}[!] Error: {e}{RESET}")
             input("\nPress Enter to return to menu...")
         else:
             print(f"{RED}[!] Invalid option.{RESET}")
             time.sleep(1)
+
 
 if __name__ == "__main__":
     main()
