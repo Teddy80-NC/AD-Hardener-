@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import platform
 import os, sys, time, ssl, json, socket, shutil, getpass, subprocess
 from datetime import datetime, timezone, timedelta
 from ldap3 import Server, Connection, ALL, Tls
