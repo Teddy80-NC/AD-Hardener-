@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-import os
-import platform, sys, time, ssl, json, socket, shutil, getpass, subprocess
+import os, sys, time, ssl, json, socket, shutil, getpass, subprocess
 from datetime import datetime, timezone, timedelta
 from ldap3 import Server, Connection, ALL, Tls
 
@@ -822,12 +821,12 @@ def main():
                     if ch in ["12", "15"]:
                         audit_adcs_esc1(conn, bdn, findings, passed)
                     conn.unbind()
-                if ch == "13":
-                    check_smb_hardening(cfg["ip"], findings, passed)
-                    audit_winrm_hardening(cfg["ip"], findings, passed)
-                    audit_dns_axfr(cfg, findings, passed)
-                    export_reports(cfg, findings, passed)
-            input(f"\n{YELLOW}Press Enter to return to menu...{RESET}")
 
-if __name__ == "__main__":
-    main()
+                    if ch == "15":
+                        check_smb_hardening(cfg["ip"], findings, passed)
+                        audit_winrm_hardening(cfg["ip"], findings, passed)
+                        audit_dns_axfr(cfg, findings, passed)
+                        audit_local_os_health(cfg, findings, passed)
+                        audit_local_network_analytics(cfg, findings, passed)
+                        export_reports(cfg, findings, passed)
+                
